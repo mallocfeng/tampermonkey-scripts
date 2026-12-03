@@ -4,7 +4,7 @@
 
 ## missav-keep-playing-on-blur.user.js（基线 1.4，commit 7abdc09）
 
-1. **失焦时阻断合法暂停**（约第 312–324 行，`player.pause` / `video.pause` 覆写）
+1. **失焦时阻断合法暂停**（1.5 起在 `guardPause()`，约第 301–310 行；1.4 为第 312–324 行）
    只要 `document.hidden || !document.hasFocus()` 就直接 return。这会挡掉站点失焦自动暂停（预期行为），但也会挡掉页面失焦期间任何合法的脚本调用 `pause()`（例如站点片段循环逻辑、其它扩展/脚本在窗口失焦时发起的暂停）。
 
 2. ~~**播放器补丁只尝试一次窗口**~~ —— 已在 1.5 修复：改为每 500ms 持续检查，`window.player` 与 `<video>` 各自用 `__keepPlayingPatched` 标记，晚出现或被替换的实例都会补上；页面级补丁（`document.hidden` 伪装、失焦事件拦截）由 `patchGlobals()` 只做一次。
