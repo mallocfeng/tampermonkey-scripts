@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MissAV Keep Playing On Blur
 // @namespace    local.missav
-// @version      1.4
+// @version      1.5
 // @description  Prevent MissAV from pausing video when tab/window loses focus, widen layout to 2000px, and block ads/popunders
 // @match        https://missav.ai/*
 // @match        https://missav.ws/*
@@ -263,24 +263,11 @@
   // 30 秒后停止持续观察，避免一直消耗性能
   setTimeout(() => mo.disconnect(), 30000);
 
-  function patchPlayer() {
-    const player = window.player;
-    const video = player?.media || document.querySelector('video');
-
-    if (!player || !video || player.__keepPlayingPatched) {
-      return false;
-    }
-
-    player.__keepPlayingPatched = true;
-
-    const realPlayerPause = player.pause?.bind(player);
-    const realVideoPause = video.pause?.bind(video);
-
-    try {
-      if (player.config) {
-        player.config.autopause = false;
-      }
-    } catch {}
+  // 页面级补丁（伪装可见、拦截失焦事件）只需要做一次
+  let globalsPatched = false;
+  function patchGlobals() {
+    if (globalsPatched) return;
+    globalsPatched = true;
 
     try {
       Object.defineProperty(document, 'hidden', {
@@ -308,29 +295,48 @@
     document.addEventListener('visibilitychange', stopBlurPause, true);
     document.addEventListener('blur', stopBlurPause, true);
     window.addEventListener('blur', stopBlurPause, true);
-
-    player.pause = (...args) => {
-      if (document.hidden || !document.hasFocus()) {
-        return;
-      }
-      return realPlayerPause?.(...args);
-    };
-
-    video.pause = (...args) => {
-      if (document.hidden || !document.hasFocus()) {
-        return;
-      }
-      return realVideoPause?.(...args);
-    };
-
-    return true;
   }
 
-  const timer = setInterval(() => {
-    if (patchPlayer()) {
-      clearInterval(timer);
-    }
-  }, 500);
+  // 失焦时忽略 pause()，页面有焦点时正常暂停
+  function guardPause(target) {
+    const realPause = target.pause?.bind(target);
+    target.pause = (...args) => {
+      if (document.hidden || !document.hasFocus()) {
+        return;
+      }
+      return realPause?.(...args);
+    };
+  }
 
-  setTimeout(() => clearInterval(timer), 30000);
+  // 播放器和 <video> 各自独立打补丁：播放器晚于 30 秒才创建、
+  // 或之后被重建（window.player / <video> 被替换），新实例也会被补上
+  function patchPlayer() {
+    const player = window.player;
+    const video = player?.media || document.querySelector('video');
+
+    if (!player || !video) {
+      return;
+    }
+
+    patchGlobals();
+
+    if (!player.__keepPlayingPatched) {
+      player.__keepPlayingPatched = true;
+      try {
+        if (player.config) {
+          player.config.autopause = false;
+        }
+      } catch {}
+      guardPause(player);
+    }
+
+    if (!video.__keepPlayingPatched) {
+      video.__keepPlayingPatched = true;
+      guardPause(video);
+    }
+  }
+
+  // 持续检查（开销只是两次属性读取），不再 30 秒后放弃
+  patchPlayer();
+  setInterval(patchPlayer, 500);
 })();

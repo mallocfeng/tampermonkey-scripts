@@ -7,8 +7,7 @@
 1. **失焦时阻断合法暂停**（约第 312–324 行，`player.pause` / `video.pause` 覆写）
    只要 `document.hidden || !document.hasFocus()` 就直接 return。这会挡掉站点失焦自动暂停（预期行为），但也会挡掉页面失焦期间任何合法的脚本调用 `pause()`（例如站点片段循环逻辑、其它扩展/脚本在窗口失焦时发起的暂停）。
 
-2. **播放器补丁只尝试一次窗口**（约第 329–335 行）
-   `setInterval` 在首次 `patchPlayer()` 成功或 30 秒后停止。播放器在 30 秒后才创建（慢网络），或之后被重新创建（`window.player` / `<video>` 被替换），新的实例不会被补丁。
+2. ~~**播放器补丁只尝试一次窗口**~~ —— 已在 1.5 修复：改为每 500ms 持续检查，`window.player` 与 `<video>` 各自用 `__keepPlayingPatched` 标记，晚出现或被替换的实例都会补上；页面级补丁（`document.hidden` 伪装、失焦事件拦截）由 `patchGlobals()` 只做一次。
 
 ## 通用约定
 
