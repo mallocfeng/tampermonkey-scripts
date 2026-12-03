@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# git pre-push：推送的提交里有用户脚本 @version 变化时，自动审查对应 diff。
+# 发现问题 → 打印报告、写入 .review/reports/，并中止推送（推送 = 发布到 Greasy Fork）。
+# 跳过审查：TM_REVIEW_SKIP=1 git push   或   git push --no-verify
+set -uo pipefail
+
+[ "${TM_REVIEW_SKIP:-0}" = "1" ] && exit 0
+
+root="$(git rev-parse --show-toplevel)"
+zero="0000000000000000000000000000000000000000"
+empty_tree="$(git hash-object -t tree /dev/null)"
+
+version_at() {
+  git show "$1:$2" 2>/dev/null | grep -m1 -E '^//[[:space:]]*@version' | awk '{print $3}' || true
+}
+
+# 先读完 stdin，避免后面的命令吃掉推送列表
+updates=()
+while read -r lref lsha rref rsha; do
+  updates+=("$lsha $rsha")
+done
+
+targets=()
+for u in "${updates[@]+"${updates[@]}"}"; do
+  read -r lsha rsha <<<"$u"
+  [ "$lsha" = "$zero" ] && continue                      # 删除分支
+  if [ "$rsha" = "$zero" ] || ! git cat-file -e "$rsha^{commit}" 2>/dev/null; then
+    base="$(git merge-base "$lsha" origin/main 2>/dev/null || echo "$empty_tree")"
+  else
+    base="$rsha"
+  fi
+  while IFS= read -r f; do
+    [ -z "$f" ] && continue
+    git cat-file -e "$lsha:$f" 2>/dev/null || continue   # 文件被删除
+    old="$(version_at "$base" "$f")"; new="$(version_at "$lsha" "$f")"
+    [ -n "$new" ] && [ "$old" != "$new" ] && targets+=("$f|$base|$lsha")
+  done < <(git diff --name-only "$base" "$lsha" -- '*.user.js')
+done
+
+[ ${#targets[@]} -eq 0 ] && exit 0
+
+failed=0
+for t in "${targets[@]}"; do
+  IFS='|' read -r f base head <<<"$t"
+  "$root/scripts/review-version-change.sh" "$f" "$base" "$head" </dev/null
+  rc=$?
+  if [ $rc -eq 10 ]; then
+    failed=1
+  elif [ $rc -ne 0 ]; then
+    echo "[review] ${f} 审查未能完成（退出码 ${rc}），不阻止推送，请留意" >&2
+  fi
+done
+
+if [ $failed -eq 1 ]; then
+  echo >&2
+  echo "[review] 发现问题，已中止推送。修复后重新提交；确认要忽略可用 TM_REVIEW_SKIP=1 git push" >&2
+  exit 1
+fi
+exit 0
