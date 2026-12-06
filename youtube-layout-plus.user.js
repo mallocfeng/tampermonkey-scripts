@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Layout Plus
 // @namespace    https://qazwsx123.uk/
-// @version      0.12.2
+// @version      0.12.3
 // @description  Home: collapse guide, fixed hero layout for the first 5 videos, then 4/5 col grid below, hide Shorts. Flat chip bar. Watch: hide recommendations sidebar and center the player/content, while preserving live chat on streams/replays and engagement panels. Adds topbar theme and home grid switchers.
 // @author       Codex
 // @match        https://www.youtube.com/*
@@ -18,7 +18,7 @@
   const Constants = {
     // ID 常量
     STYLE_ID: 'tm-youtube-layout-plus-style',
-    STYLE_VERSION: '0.12.2',
+    STYLE_VERSION: '0.12.3',
     THEME_SWITCHER_ID: 'tm-youtube-layout-plus-theme-switcher',
     HOME_GRID_SWITCHER_ID: 'tm-youtube-layout-plus-home-grid-switcher',
     THEME_STATUS_ID: 'tm-youtube-layout-plus-theme-status',
@@ -1825,14 +1825,12 @@
           max-width: 100% !important;
         }
 
-        /* 内层容器必须用 clip 而不是 hidden：overflow-x: hidden 会让浏览器把 overflow-y 也算成 auto，
-           内容一超高就在视频右侧多出一条内部滚动条。第一行是不支持 clip 的旧浏览器兜底。 */
+        /* 横向溢出只在最外层（html/body、ytd-app、ytd-watch-flexy）裁掉，用 clip 而不是 hidden，
+           避免浏览器把 overflow-y 算成 auto 而多出内部滚动条。
+           #columns / #primary / #primary-inner 不能裁切：氛围模式的光晕画在播放器后面并向四周扩散，
+           在这几层裁切会把光晕切成一个矩形——视频圆角后面露出直角、视频下方出现一条明暗分界线。 */
         html.tm-youtube-layout-plus-watch ytd-app,
-        html.tm-youtube-layout-plus-watch ytd-watch-flexy,
-        html.tm-youtube-layout-plus-watch ytd-watch-flexy #columns,
-        html.tm-youtube-layout-plus-watch ytd-watch-flexy #primary,
-        html.tm-youtube-layout-plus-watch ytd-watch-flexy #primary-inner,
-        html.tm-youtube-layout-plus-watch ytd-watch-flexy #below {
+        html.tm-youtube-layout-plus-watch ytd-watch-flexy {
           overflow-x: hidden !important;
           overflow-x: clip !important;
           overflow-y: visible !important;
@@ -1840,11 +1838,13 @@
           max-width: 100% !important;
         }
 
-        /* 主栏纵向也要裁切（clip 不会产生滚动条）：否则氛围模式的光晕左右被裁、上下却露出来，
-           在视频上方和下方各留一条亮边。这与旧版 overflow-x: hidden 时的实际观感一致。 */
-        html.tm-youtube-layout-plus-watch ytd-watch-flexy:not([fullscreen]) #primary,
-        html.tm-youtube-layout-plus-watch ytd-watch-flexy:not([fullscreen]) #primary-inner {
-          overflow-y: clip !important;
+        html.tm-youtube-layout-plus-watch ytd-watch-flexy #columns,
+        html.tm-youtube-layout-plus-watch ytd-watch-flexy #primary,
+        html.tm-youtube-layout-plus-watch ytd-watch-flexy #primary-inner,
+        html.tm-youtube-layout-plus-watch ytd-watch-flexy #below {
+          overflow: visible !important;
+          overscroll-behavior-x: none !important;
+          max-width: 100% !important;
         }
 
         html.tm-youtube-layout-plus-watch ytd-watch-flexy[fullscreen],
