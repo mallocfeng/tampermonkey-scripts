@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Layout Plus
 // @namespace    https://qazwsx123.uk/
-// @version      0.12.4
+// @version      0.13.0
 // @description  Home: collapse guide, fixed hero layout for the first 5 videos, then 4/5 col grid below, hide Shorts. Flat chip bar. Watch: hide recommendations sidebar and center the player/content, while preserving live chat on streams/replays and engagement panels. Adds topbar theme and home grid switchers.
 // @author       Codex
 // @match        https://www.youtube.com/*
@@ -18,7 +18,7 @@
   const Constants = {
     // ID 常量
     STYLE_ID: 'tm-youtube-layout-plus-style',
-    STYLE_VERSION: '0.12.4',
+    STYLE_VERSION: '0.13.0',
     THEME_SWITCHER_ID: 'tm-youtube-layout-plus-theme-switcher',
     HOME_GRID_SWITCHER_ID: 'tm-youtube-layout-plus-home-grid-switcher',
     THEME_STATUS_ID: 'tm-youtube-layout-plus-theme-status',
@@ -31,6 +31,8 @@
       WATCH_VERTICAL: 'tm-youtube-layout-plus-watch-vertical',
       ROUTE_TRANSITION: 'tm-youtube-layout-plus-route-transition',
       HERO_MIX: 'tm-youtube-layout-plus-hero-mix',
+      PREVIEW_ON_HERO: 'tm-youtube-layout-plus-preview-on-hero',
+      CARD_HOVER: 'tm-youtube-layout-plus-card-hover',
       HERO_SLOT: 'tm-youtube-layout-plus-hero-slot',
       HERO_MAIN: 'tm-youtube-layout-plus-hero-main',
       HERO_SIDE: 'tm-youtube-layout-plus-hero-side',
@@ -571,7 +573,7 @@
           --tm-card-shadow: 0 1px 2px rgba(15, 15, 15, 0.04), 0 6px 18px rgba(15, 15, 15, 0.05);
           --tm-text-primary: #0f0f0f;
           --tm-text-secondary: rgba(15, 15, 15, 0.62);
-          --tm-meta-secondary: rgba(15, 15, 15, 0.5);
+          --tm-meta-secondary: rgba(15, 15, 15, 0.6);
           --tm-chip-bg: rgba(15, 15, 15, 0.05);
           --tm-chip-bg-hover: rgba(15, 15, 15, 0.09);
           --tm-chip-bg-active: #0f0f0f;
@@ -588,7 +590,7 @@
           --tm-card-shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 6px 18px rgba(0, 0, 0, 0.18);
           --tm-text-primary: #f1f1f1;
           --tm-text-secondary: rgba(255, 255, 255, 0.72);
-          --tm-meta-secondary: rgba(255, 255, 255, 0.55);
+          --tm-meta-secondary: rgba(255, 255, 255, 0.6);
           --tm-chip-bg: rgba(255, 255, 255, 0.08);
           --tm-chip-bg-hover: rgba(255, 255, 255, 0.14);
           --tm-chip-bg-active: #ffffff;
@@ -1012,7 +1014,7 @@
           grid-template-columns: repeat(20, minmax(0, 1fr)) !important;
           grid-template-rows: repeat(4, minmax(0, 1fr)) !important;
           grid-auto-rows: min-content !important;
-          gap: 8px 16px !important;
+          gap: 16px !important; /* 所有卡片横竖间距一致 */
           width: min(100%, var(--tm-home-layout-width)) !important;
           max-width: var(--tm-home-layout-width) !important;
           margin: 0 auto !important;
@@ -1044,6 +1046,11 @@
         }
 
         html.tm-youtube-layout-plus-home ytd-rich-section-renderer:has(ytd-feed-nudge-renderer) {
+          grid-column: 1 / -1 !important;
+        }
+
+        /* 列表末尾的“加载更多”占位块独占一行；否则会挤进最后一张卡片旁边的一条窄轨道，被压得很高，把那一行卡片也撑成长条 */
+        html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-continuation-item-renderer {
           grid-column: 1 / -1 !important;
         }
 
@@ -1352,15 +1359,15 @@
         html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer.${Classes.HERO_SIDE}:not(.${Classes.HERO_MAIN}) .yt-lockup-view-model-wiz__title yt-core-attributed-string,
         html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer.${Classes.HERO_SIDE}:not(.${Classes.HERO_MAIN}) .yt-lockup-view-model-wiz__title .yt-core-attributed-string,
         html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer.${Classes.HERO_SIDE}:not(.${Classes.HERO_MAIN}) .yt-lockup-view-model-wiz__title yt-formatted-string {
-          --yt-core-attributed-string-font-size: clamp(10px, 0.7vw, 12px) !important;
-          --yt-core-attributed-string-line-height: 1.3 !important;
-          --yt-endpoint-font-size: clamp(12px, 0.8vw, 14px) !important;
+          --yt-core-attributed-string-font-size: 15px !important;
+          --yt-core-attributed-string-line-height: 21px !important;
+          --yt-endpoint-font-size: 15px !important;
           font-family: var(--tm-font) !important;
-          font-size: clamp(10px, 0.8vw, 12px) !important;
+          font-size: 15px !important;
           font-weight: 500 !important;
-          line-height: 1.3 !important;
+          line-height: 21px !important;
           letter-spacing: 0 !important;
-          margin: 0 0 4px 0 !important;
+          margin: 0 !important;
           color: var(--tm-text-primary) !important;
           display: -webkit-box !important;
           -webkit-line-clamp: 2 !important;
@@ -1378,20 +1385,30 @@
         html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer.${Classes.HERO_SIDE}:not(.${Classes.HERO_MAIN}) .yt-lockup-metadata-view-model-wiz__text-block yt-formatted-string,
         html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer.${Classes.HERO_SIDE}:not(.${Classes.HERO_MAIN}) yt-content-metadata-view-model,
         html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer.${Classes.HERO_SIDE}:not(.${Classes.HERO_MAIN}) yt-content-metadata-view-model span {
-          --yt-core-attributed-string-font-size: clamp(10px, 0.7vw, 12px) !important;
-          --yt-core-attributed-string-line-height: 1.35 !important;
-          --yt-endpoint-font-size: clamp(10px, 0.7vw, 12px) !important;
+          --yt-core-attributed-string-font-size: 13px !important;
+          --yt-core-attributed-string-line-height: 18px !important;
+          --yt-endpoint-font-size: 13px !important;
           font-family: var(--tm-font) !important;
-          font-size: clamp(10px, 0.7vw, 12px) !important;
-          line-height: 1.35 !important;
+          font-size: 13px !important;
+          line-height: 18px !important;
           color: var(--tm-meta-secondary) !important;
         }
 
         /* 缩略图圆角统一跟随 --tm-radius（YouTube 新版卡片自带 12px） */
         html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer:not(.${Classes.HERO_SLOT}) yt-thumbnail-view-model,
-        html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer:not(.${Classes.HERO_SLOT}) yt-collection-thumbnail-view-model yt-thumbnail-view-model,
+        html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer:not(.${Classes.HERO_SLOT}) yt-collection-thumbnail-view-model yt-thumbnail-view-model {
+          border-radius: var(--tm-radius) !important;
+        }
+
+        /* 悬停预览播放器盖在封面上，圆角要与封面一致，否则四角会露出底下的封面：
+           小卡片的封面是 --tm-radius 减 6px，大视频是 --tm-radius（由脚本按鼠标所在卡片切换） */
         html.tm-youtube-layout-plus-home ytd-video-preview .ytdVideoPreviewMediaContainer,
         html.tm-youtube-layout-plus-home ytd-video-preview #media-container {
+          border-radius: calc(var(--tm-radius) - 6px) !important;
+        }
+
+        html.tm-youtube-layout-plus-home.${Classes.PREVIEW_ON_HERO} ytd-video-preview .ytdVideoPreviewMediaContainer,
+        html.tm-youtube-layout-plus-home.${Classes.PREVIEW_ON_HERO} ytd-video-preview #media-container {
           border-radius: var(--tm-radius) !important;
         }
 
@@ -1419,8 +1436,8 @@
           transition: transform 420ms cubic-bezier(0.2, 0.7, 0.2, 1) !important;
         }
 
-        html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer:hover .ytThumbnailViewModelImage img,
-        html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer:hover ytd-thumbnail yt-image img {
+        html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer:is(:hover, .${Classes.CARD_HOVER}) .ytThumbnailViewModelImage img,
+        html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer:is(:hover, .${Classes.CARD_HOVER}) ytd-thumbnail yt-image img {
           transform: scale(1.03) !important;
         }
 
@@ -1442,15 +1459,15 @@
           }
         }
 
-        /* 时长等缩略图角标：半透明毛玻璃胶囊。
+        /* 时长等缩略图角标：统一的深色胶囊。半透明毛玻璃会随封面忽深忽浅，几十张卡片放在一起显得杂乱。
            不写 background 的 !important，合集卡片内联的取色底色得以保留 */
         html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer badge-shape.ytBadgeShapeThumbnailBadge {
           padding: 2px 8px !important;
           border-radius: 999px !important;
-          background-color: rgba(0, 0, 0, 0.42);
-          -webkit-backdrop-filter: blur(10px) saturate(1.4) !important;
-          backdrop-filter: blur(10px) saturate(1.4) !important;
-          box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12) !important;
+          background-color: rgba(0, 0, 0, 0.78);
+          -webkit-backdrop-filter: none !important;
+          backdrop-filter: none !important;
+          box-shadow: none !important;
           letter-spacing: 0.02em !important;
         }
 
@@ -1479,7 +1496,7 @@
           color: var(--tm-meta-secondary) !important;
         }
 
-        html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer:hover,
+        html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer:is(:hover, .${Classes.CARD_HOVER}),
         html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer:focus-within {
           /* 悬停只保留高亮底色，不再上浮；z-index 让高亮压在相邻卡片之上 */
           z-index: 4 !important;
@@ -1517,7 +1534,7 @@
 
         /* 悬停高亮：YouTube 默认向外扩 12px，会盖住相邻卡片（行距只有 8px），收到间距以内 */
         html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer .ytLockupViewModelHost > yt-touch-feedback-shape {
-          inset: -6px -6px -4px -6px !important;
+          inset: -6px !important;
           margin: 0 !important;
         }
 
@@ -1532,16 +1549,20 @@
         }
 
         /* Hero 区（大视频 + 右侧四张小卡）常驻底色：
-           底色层正好铺满栅格单元（不外扩），相邻小卡之间保留 8px 行距；
+           底色层正好铺满栅格单元（不外扩），相邻小卡之间保留 16px 行距；
            悬停时底色加深，YouTube 自带的取色高亮再叠在上面淡入 */
         html.tm-youtube-layout-plus-home {
           --tm-tile-bg: rgba(15, 15, 15, 0.045);
           --tm-tile-bg-hover: rgba(15, 15, 15, 0.085);
+          --tm-tile-ring: rgba(15, 15, 15, 0.1);
+          --tm-tile-ring-hover: rgba(15, 15, 15, 0.2);
         }
 
         html[dark].tm-youtube-layout-plus-home {
           --tm-tile-bg: rgba(255, 255, 255, 0.06);
           --tm-tile-bg-hover: rgba(255, 255, 255, 0.11);
+          --tm-tile-ring: rgba(255, 255, 255, 0.1);
+          --tm-tile-ring-hover: rgba(255, 255, 255, 0.22);
         }
 
         html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer.${Classes.HERO_SLOT} .ytLockupViewModelHost {
@@ -1559,7 +1580,7 @@
           transition: background-color 240ms ease !important;
         }
 
-        html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer.${Classes.HERO_SLOT}:hover .ytLockupViewModelHost::before,
+        html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer.${Classes.HERO_SLOT}:is(:hover, .${Classes.CARD_HOVER}) .ytLockupViewModelHost::before,
         html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer.${Classes.HERO_SLOT}:focus-within .ytLockupViewModelHost::before {
           background: var(--tm-tile-bg-hover) !important;
         }
@@ -1629,6 +1650,221 @@
         html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer.${Classes.HERO_SIDE}:not(.${Classes.HERO_MAIN}) ytd-thumbnail,
         html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer.${Classes.HERO_SIDE}:not(.${Classes.HERO_MAIN}) #thumbnail {
           border-radius: calc(var(--tm-radius) - 6px) !important;
+        }
+
+        /* ===== 整齐化：布局不变，统一外边框、间距、字号、小字对齐和按钮显隐 ===== */
+
+        /* 外边框：所有卡片（大视频、右侧小卡、下方网格）同一圈 1px 描边，悬停时稍亮。
+           画在栅格单元外侧，不占位置，也不会被封面盖住 */
+        html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer {
+          border-radius: var(--tm-radius) !important;
+          box-shadow: 0 0 0 1px var(--tm-tile-ring) !important;
+          transition: box-shadow 240ms ease, background-color 240ms ease !important;
+        }
+
+        html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer:is(:hover, .${Classes.CARD_HOVER}),
+        html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer:focus-within {
+          box-shadow: 0 0 0 1px var(--tm-tile-ring-hover) !important;
+        }
+
+        /* 网格卡片与顶部区用同样的底色；底色画在栅格单元上，同一行的卡片总是等高 */
+        html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer:not(.${Classes.HERO_SLOT}) {
+          align-items: stretch !important;
+          background-color: var(--tm-tile-bg) !important;
+        }
+
+        html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer:not(.${Classes.HERO_SLOT}):is(:hover, .${Classes.CARD_HOVER}),
+        html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer:not(.${Classes.HERO_SLOT}):focus-within {
+          background-color: var(--tm-tile-bg-hover) !important;
+        }
+
+        /* 内容离边框 6px，与右侧小卡一致；底部多留一点，文字不贴边 */
+        html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer:not(.${Classes.HERO_SLOT}) > :is(yt-lockup-view-model, ytd-rich-grid-media, ytd-ad-slot-renderer, #content) {
+          flex: 1 1 auto !important;
+          align-items: stretch !important;
+          width: 100% !important;
+          min-width: 0 !important;
+          padding: 6px 6px 12px !important;
+          box-sizing: border-box !important;
+        }
+
+        html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer:not(.${Classes.HERO_SLOT}) .ytLockupViewModelMetadata {
+          padding: 0 4px !important;
+          box-sizing: border-box !important;
+        }
+
+        /* 悬停高亮正好铺满边框以内；内容较短的卡片也撑到与同行一样高，高亮才不会只盖住上半截 */
+        html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer:not(.${Classes.HERO_SLOT}) .ytLockupViewModelHost {
+          flex: 1 0 auto !important;
+        }
+
+        html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer:not(.${Classes.HERO_SLOT}) .ytLockupViewModelHost > yt-touch-feedback-shape {
+          inset: -6px -6px -12px !important;
+          border-radius: var(--tm-radius) !important;
+          overflow: hidden !important;
+        }
+
+        /* 封面离边框 6px，圆角相应减 6px，内外两道圆弧同心 */
+        html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer:not(.${Classes.HERO_SLOT}) :is(yt-thumbnail-view-model, yt-collection-thumbnail-view-model, ytd-thumbnail, #thumbnail) {
+          border-radius: calc(var(--tm-radius) - 6px) !important;
+        }
+
+        /* 标题只有两级：大视频 19px，其余一律 15px */
+        html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer .ytLockupMetadataViewModelHeadingReset {
+          margin: 0 !important;
+        }
+
+        html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer .ytLockupMetadataViewModelTitle,
+        html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer .ytLockupMetadataViewModelTitle > span {
+          font-family: var(--tm-font) !important;
+          font-size: 15px !important;
+          line-height: 21px !important;
+          font-weight: 500 !important;
+          letter-spacing: 0 !important;
+        }
+
+        html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer.${Classes.HERO_MAIN} .ytLockupMetadataViewModelTitle,
+        html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer.${Classes.HERO_MAIN} .ytLockupMetadataViewModelTitle > span {
+          font-size: 19px !important;
+          line-height: 26px !important;
+          font-weight: 600 !important;
+        }
+
+        /* YouTube 把标题高度限制在 44px（按 22px 行高的两行算），大视频字号调大后要放宽，否则第二行会被切掉下半截 */
+        html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer.${Classes.HERO_MAIN} .ytLockupMetadataViewModelTitle {
+          max-height: 52px !important;
+        }
+
+        /* 频道、播放量、时间：统一 13px，排成一行；放不下时只截断频道名，播放量和时间保持完整 */
+        html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer .ytContentMetadataViewModelMetadataRow {
+          flex-wrap: nowrap !important;
+          overflow: hidden !important;
+          color: var(--tm-meta-secondary) !important;
+        }
+
+        html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer .ytContentMetadataViewModelMetadataRow .ytContentMetadataViewModelMetadataText,
+        html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer .ytContentMetadataViewModelMetadataRow .ytContentMetadataViewModelMetadataText :is(span, a) {
+          font-family: var(--tm-font) !important;
+          font-size: 13px !important;
+          line-height: 18px !important;
+          color: var(--tm-meta-secondary) !important;
+        }
+
+        html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer .ytContentMetadataViewModelMetadataRow > * {
+          flex-shrink: 0 !important;
+        }
+
+        html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer .ytContentMetadataViewModelMetadataRow > .ytContentMetadataViewModelMetadataText:not(.ytContentMetadataViewModelDelimiter ~ .ytContentMetadataViewModelMetadataText) {
+          flex: 0 1 auto !important;
+          min-width: 0 !important;
+          overflow: hidden !important;
+          text-overflow: ellipsis !important;
+          white-space: nowrap !important;
+        }
+
+        /* 联名视频有两个频道名：先收缩第二个，再收缩第一个 */
+        html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer .ytContentMetadataViewModelMetadataRow > .ytContentMetadataViewModelMetadataText ~ .ytContentMetadataViewModelMetadataText:not(.ytContentMetadataViewModelDelimiter ~ .ytContentMetadataViewModelMetadataText) {
+          flex-shrink: 1000 !important;
+        }
+
+        /* 联名视频的两个认证勾会占掉频道名仅有的空间，窄卡片上省去；大视频空间充足，保留 */
+        html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer:not(.${Classes.HERO_MAIN}) .ytContentMetadataViewModelMetadataRow:has(> .ytContentMetadataViewModelMetadataText ~ .ytContentMetadataViewModelMetadataText:not(.ytContentMetadataViewModelDelimiter ~ .ytContentMetadataViewModelMetadataText)) > .ytContentMetadataViewModelIcon {
+          display: none !important;
+        }
+
+        /* 卡片较窄时（窗口不够宽又选了 5 列）一行放不下，硬挤会把频道名截得只剩几个字，
+           于是所有卡片一致改成两行：频道名一行，播放量和时间一行。断行靠把第一个分隔符撑满整行。
+           有些账号的页面本来就把播放量和时间放在第二个 MetadataRow 里，所以只处理第一行，否则播放量和时间会被拆开 */
+        html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer:not(.${Classes.HERO_SLOT}) {
+          container: tm-home-card / inline-size !important;
+        }
+
+        @container tm-home-card (max-width: 263px) {
+          html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer:not(.${Classes.HERO_SLOT}) .ytContentMetadataViewModelMetadataRow {
+            flex-wrap: wrap !important;
+          }
+
+          html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer:not(.${Classes.HERO_SLOT}) .ytContentMetadataViewModelMetadataRow:not(.ytContentMetadataViewModelMetadataRow ~ .ytContentMetadataViewModelMetadataRow) > .ytContentMetadataViewModelMetadataText:first-child ~ .ytContentMetadataViewModelDelimiter:not(.ytContentMetadataViewModelDelimiter ~ .ytContentMetadataViewModelDelimiter) {
+            flex: 0 0 100% !important;
+            height: 0 !important; /* 只用来断行；有些账号的分隔符里带“•”，不能让它单独占一行 */
+            margin: 0 !important;
+            overflow: hidden !important;
+          }
+
+          html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer:not(.${Classes.HERO_SLOT}) .ytContentMetadataViewModelMetadataRow:not(.ytContentMetadataViewModelMetadataRow ~ .ytContentMetadataViewModelMetadataRow) > .ytContentMetadataViewModelMetadataText:not(.ytContentMetadataViewModelDelimiter ~ .ytContentMetadataViewModelMetadataText) {
+            max-width: calc(100% - 20px) !important;
+          }
+
+          html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer:not(.${Classes.HERO_SLOT}) .ytContentMetadataViewModelMetadataRow:not(.ytContentMetadataViewModelMetadataRow ~ .ytContentMetadataViewModelMetadataRow):has(> .ytContentMetadataViewModelMetadataText ~ .ytContentMetadataViewModelMetadataText:not(.ytContentMetadataViewModelDelimiter ~ .ytContentMetadataViewModelMetadataText)) > .ytContentMetadataViewModelMetadataText:not(.ytContentMetadataViewModelDelimiter ~ .ytContentMetadataViewModelMetadataText) {
+            max-width: 46% !important; /* 联名视频：两个频道名各占一半 */
+          }
+        }
+
+        /* 卡片更窄时，省掉播放量前的小三角和文字区两侧的留白，保证“播放量 + 时间”仍在一行 */
+        @container tm-home-card (max-width: 199px) {
+          html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer:not(.${Classes.HERO_SLOT}) .ytContentMetadataViewModelLeadingIcon {
+            display: none !important;
+          }
+
+          html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer:not(.${Classes.HERO_SLOT}) .ytLockupViewModelMetadata {
+            padding: 0 !important;
+          }
+        }
+
+        /* 右侧小卡并排时最窄约 350px，高度只放得下一行小字，不能像网格卡片那样折成两行；
+           省掉播放量前的小三角，把位置让给频道名。实测 1030px 宽、播放量和时间都较长时，频道名仍有约 65–80px，时间完整 */
+        @media (min-width: 1025px) and (max-width: 1120px) {
+          html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer.${Classes.HERO_SIDE}:not(.${Classes.HERO_MAIN}) .ytContentMetadataViewModelLeadingIcon {
+            display: none !important;
+          }
+        }
+
+        /* 右侧小卡的高度由大视频决定，窗口较窄时放不下“两行标题 + 小字 + 自动配音标签”，会上下各切掉一截；
+           按小卡的实际高度省去标签：小字一行的卡片需要 94px，两行的需要 112px */
+        @media not all and ${HOME_SIDE_CARDS_STACK_MEDIA} {
+          html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer.${Classes.HERO_SIDE}:not(.${Classes.HERO_MAIN}) {
+            container: tm-side-card / size !important;
+          }
+        }
+
+        @container tm-side-card (max-height: 93px) {
+          html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer.${Classes.HERO_SIDE}:not(.${Classes.HERO_MAIN}) .ytContentMetadataViewModelMetadataRow:has(badge-shape) {
+            display: none !important;
+          }
+        }
+
+        @container tm-side-card (max-height: 111px) {
+          html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer.${Classes.HERO_SIDE}:not(.${Classes.HERO_MAIN}) .ytContentMetadataViewModelMetadataRow ~ .ytContentMetadataViewModelMetadataRow ~ .ytContentMetadataViewModelMetadataRow:has(badge-shape) {
+            display: none !important;
+          }
+        }
+
+        /* 自动配音等标签与上一行小字同一颜色和粗细，不抢标题 */
+        html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer yt-lockup-metadata-view-model badge-shape {
+          color: var(--tm-meta-secondary) !important;
+          font-weight: 400 !important;
+        }
+
+        /* 头像占位统一 36px：多人头像只有 32px，会让标题起点偏左；直播中的红圈有 44px，缩到接近普通头像 */
+        html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer .ytLockupMetadataViewModelAvatar {
+          min-width: 36px !important;
+        }
+
+        html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer .ytLockupMetadataViewModelAvatar .ytSpecAvatarShapeLiveRing {
+          transform: scale(0.86) !important;
+        }
+
+        /* 三点菜单平时隐藏，鼠标移上卡片或键盘聚焦时出现；触屏没有悬停，保持常显 */
+        @media (hover: hover) {
+          html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer .ytLockupMetadataViewModelMenuButton {
+            opacity: 0;
+            transition: opacity 160ms ease;
+          }
+
+          html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer:is(:hover, .${Classes.CARD_HOVER}) .ytLockupMetadataViewModelMenuButton,
+          html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer:focus-within .ytLockupMetadataViewModelMenuButton {
+            opacity: 1;
+          }
         }
 
         /* 广告等卡片悬停时 YouTube 会画一圈外扩 10px 的描边（outline-offset），同样会压到上下相邻的卡片 */
@@ -1785,7 +2021,7 @@
             width: clamp(128px, 22vw, 220px) !important;
             min-width: 0 !important;
             max-width: 220px !important;
-            flex: 0 1 clamp(128px, 22vw, 220px) !important;
+            flex: 0 0 clamp(128px, 22vw, 220px) !important;
             box-sizing: border-box !important;
           }
 
@@ -1803,6 +2039,16 @@
             max-width: 100% !important;
             overflow: hidden !important;
             box-sizing: border-box !important;
+          }
+
+          /* 单栏堆叠时栅格改成了顶端对齐，下方网格的卡片仍要同行等高 */
+          html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer:not(.${Classes.HERO_SLOT}) {
+            align-self: stretch !important;
+          }
+
+          /* 底色和高亮比内容框外扩 6px，内容框不能裁剪，否则小卡底色比大视频窄一圈，圆角也变成直角 */
+          html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer.${Classes.HERO_SIDE}:not(.${Classes.HERO_MAIN}) .ytLockupViewModelHost {
+            overflow: visible !important;
           }
         }
 
@@ -1835,7 +2081,7 @@
           html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer.${Classes.HERO_SIDE}:not(.${Classes.HERO_MAIN}) .yt-lockup-view-model-wiz__content,
           html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer.${Classes.HERO_SIDE}:not(.${Classes.HERO_MAIN}) ytd-in-feed-ad-layout-renderer #thumbnail {
             width: clamp(108px, 34vw, 160px) !important;
-            flex: 0 1 clamp(108px, 34vw, 160px) !important;
+            flex: 0 0 clamp(108px, 34vw, 160px) !important;
           }
         }
 
@@ -3737,6 +3983,32 @@
       };
       document.addEventListener('animationend', onRevealEnd, true);
       document.addEventListener('animationcancel', onRevealEnd, true);
+
+      // 悬停预览播放器全页共用、不在卡片里，盖上来后卡片就失去 :hover。
+      // 这里记住鼠标所在的卡片：鼠标移到预览上时保持不变，描边、底色和三点菜单才不会闪一下又消失；
+      // 同时记住它是不是大视频，预览圆角才能与底下的封面一致
+      let hoveredCard = null;
+      const setHoveredCard = (card) => {
+        if (card === hoveredCard) return;
+        hoveredCard?.classList.remove(Constants.Classes.CARD_HOVER);
+        card?.classList.add(Constants.Classes.CARD_HOVER);
+        hoveredCard = card;
+      };
+      const syncPreviewRadius = (card) => {
+        if (!card) return;
+        document.documentElement.classList.toggle(Constants.Classes.PREVIEW_ON_HERO, card.classList.contains(Constants.Classes.HERO_MAIN));
+      };
+      document.addEventListener('mouseover', (event) => {
+        if (!(event.target instanceof Element) || event.target.closest('ytd-video-preview')) return;
+        const card = event.target.closest('ytd-rich-item-renderer');
+        setHoveredCard(card);
+        syncPreviewRadius(card);
+      }, { capture: true, passive: true });
+      document.addEventListener('focusin', (event) => {
+        if (event.target instanceof Element) syncPreviewRadius(event.target.closest('ytd-rich-item-renderer'));
+      }, true);
+      document.documentElement.addEventListener('mouseleave', () => setHoveredCard(null));
+      document.addEventListener('yt-navigate-start', () => setHoveredCard(null), true);
 
       // 小尺寸悬停预览（高度 < 150px）里，让进度条预览图跟随鼠标并限制在播放器范围内
       document.addEventListener('mousemove', (event) => {
