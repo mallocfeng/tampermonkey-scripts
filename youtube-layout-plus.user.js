@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Layout Plus
 // @namespace    https://qazwsx123.uk/
-// @version      0.12.3
+// @version      0.12.4
 // @description  Home: collapse guide, fixed hero layout for the first 5 videos, then 4/5 col grid below, hide Shorts. Flat chip bar. Watch: hide recommendations sidebar and center the player/content, while preserving live chat on streams/replays and engagement panels. Adds topbar theme and home grid switchers.
 // @author       Codex
 // @match        https://www.youtube.com/*
@@ -18,7 +18,7 @@
   const Constants = {
     // ID 常量
     STYLE_ID: 'tm-youtube-layout-plus-style',
-    STYLE_VERSION: '0.12.3',
+    STYLE_VERSION: '0.12.4',
     THEME_SWITCHER_ID: 'tm-youtube-layout-plus-theme-switcher',
     HOME_GRID_SWITCHER_ID: 'tm-youtube-layout-plus-home-grid-switcher',
     THEME_STATUS_ID: 'tm-youtube-layout-plus-theme-status',
@@ -79,9 +79,13 @@
     // 定时器配置
     Timing: {
       OBSERVER_APPLY_DEBOUNCE_MS: 150,
+      HERO_PARTIAL_GRACE_MS: 1500,
       ROUTE_POLL_INTERVAL_MS: 3000,
       WATCH_BOOTSTRAP_DELAYS: [0, 80, 200, 500, 1200],
     },
+
+    // 标准封面文件名（不带 _custom_N、_live 等后缀）
+    STANDARD_THUMB_PATTERN: /\/(?:maxresdefault|hq720|sddefault|hqdefault|mqdefault|default|0)\.(?:jpg|webp)(?:[?#]|$)/,
 
     // Cookie 位掩码
     REVEAL_ANIMATION_NAME: 'tm-youtube-layout-plus-reveal',
@@ -115,6 +119,7 @@
       themeStatusHide: null,
       guideCollapse: null,
       playerNudge: null,
+      heroPartial: null,
     },
 
     // 观察者
@@ -150,6 +155,11 @@
     grid: {
       currentColumns: 5,
       lastRenderedColumns: null,
+    },
+
+    // Hero 区：不足 5 张卡片这一状态的起始时间（0 表示没有处于该状态）
+    hero: {
+      partialSince: 0,
     },
 
     // 滚动入场动效
@@ -1587,6 +1597,26 @@
           padding: 12px !important;
         }
 
+        /* YouTube 新版首页去掉了 #content 这层容器，卡片直接放在栅格单元里，没有外扩的 6px，
+           内边距也就只需要 6px；仍用 12px 的话底色块会比栅格单元四周各小一圈，与大视频对不齐 */
+        html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer.${Classes.HERO_SIDE}:not(.${Classes.HERO_MAIN}) > ytd-rich-grid-media,
+        html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer.${Classes.HERO_SIDE}:not(.${Classes.HERO_MAIN}) > yt-lockup-view-model,
+        html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer.${Classes.HERO_SIDE}:not(.${Classes.HERO_MAIN}) > ytd-ad-slot-renderer {
+          padding: 6px !important;
+        }
+
+        /* 同样因为少了 #content（它原本是绝对定位），小卡内容会参与计算行高：缩略图按行高放大后又反过来撑住行高，
+           窗口变窄或大视频变矮时缩不回去。这里让卡片脱离文档流，行高只由大视频决定；单栏堆叠时不需要 */
+        @media not all and ${HOME_SIDE_CARDS_STACK_MEDIA} {
+          html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer.${Classes.HERO_SIDE}:not(.${Classes.HERO_MAIN}) > ytd-rich-grid-media,
+          html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer.${Classes.HERO_SIDE}:not(.${Classes.HERO_MAIN}) > yt-lockup-view-model,
+          html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer.${Classes.HERO_SIDE}:not(.${Classes.HERO_MAIN}) > ytd-ad-slot-renderer {
+            position: absolute !important;
+            inset: 0 !important;
+            width: 100% !important;
+          }
+        }
+
         html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer.${Classes.HERO_SIDE}:not(.${Classes.HERO_MAIN}) .ytLockupViewModelHost::before,
         html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer.${Classes.HERO_SIDE}:not(.${Classes.HERO_MAIN}) .ytLockupViewModelHost > yt-touch-feedback-shape {
           inset: -6px !important;
@@ -2126,11 +2156,14 @@
       const observer = State.reveal.observer;
       if (!observer) return;
 
-      const fresh = DOM.getRichGridItems().filter(item => !State.reveal.seen.has(item));
+      const items = DOM.getRichGridItems();
+      const fresh = items.filter(item => !State.reveal.seen.has(item));
       if (!fresh.length) return;
 
+      // YouTube 首屏分两批渲染（先 3 张，约 0.1 秒后补齐），凑满 Hero 区之前都算首屏，
+      // 否则第二批里的小卡会比大视频晚一拍淡入
       const primed = State.reveal.primed;
-      State.reveal.primed = true;
+      if (items.length >= 5) State.reveal.primed = true;
 
       const viewportHeight = window.innerHeight;
       const immediate = [];
@@ -2153,8 +2186,33 @@
     },
 
     /**
+     * 不足 5 张卡片时，是否先按 Hero 布局摆放。
+     * 加载过程中先到的几张直接放进最终位置，后面的补上来时顶部就不会重排；
+     * 超过宽限时间仍不足 5 张，说明内容本来就少，退回普通网格。
+     */
+    isHeroFillPending(count) {
+      if (count === 0 || count >= 5) {
+        State.hero.partialSince = 0;
+        clearTimeout(State.timers.heroPartial);
+        State.timers.heroPartial = null;
+        return false;
+      }
+
+      const grace = Constants.Timing.HERO_PARTIAL_GRACE_MS;
+      if (!State.hero.partialSince) {
+        State.hero.partialSince = Date.now();
+        clearTimeout(State.timers.heroPartial);
+        State.timers.heroPartial = setTimeout(() => {
+          State.timers.heroPartial = null;
+          Scheduler.scheduleApply();
+        }, grace + 20);
+      }
+      return Date.now() - State.hero.partialSince < grace;
+    },
+
+    /**
      * 给前 5 个可用卡片打上 Hero/侧边标记，并清理不再占位的旧标记。
-     * 不足 5 个时不启用 Hero 布局。
+     * 不足 5 个时只在加载宽限期内启用 Hero 布局。
      */
     markHeroSlots() {
       const { HERO_SLOT, HERO_MAIN, HERO_SIDE, HERO_MIX } = Constants.Classes;
@@ -2166,7 +2224,8 @@
         eligible.push(item);
         if (eligible.length === 5) break;
       }
-      const slots = eligible.length === 5 ? eligible : [];
+      const fillPending = this.isHeroFillPending(eligible.length);
+      const slots = eligible.length === 5 || fillPending ? eligible : [];
 
       for (const item of document.querySelectorAll(`#contents.ytd-rich-grid-renderer > .${HERO_SLOT}`)) {
         if (slots.includes(item)) continue;
@@ -2193,7 +2252,7 @@
     applyHeroInlineLayout() {
       this.trackRevealItems();
       const items = this.markHeroSlots();
-      if (items.length < 5) return;
+      if (!items.length) return;
 
       const stackSideCards = window.matchMedia(Constants.Layout.HOME_SIDE_CARDS_STACK_MEDIA).matches;
       const heroIsMix = DOM.isHomeHeroMixCard(items[0]);
@@ -2202,7 +2261,7 @@
       items[0].style.setProperty('grid-column', stackSideCards ? '1 / 21' : '1 / 13', 'important');
       items[0].style.setProperty('grid-row', stackSideCards ? 'auto' : '1 / span 4', 'important');
 
-      for (let i = 1; i < 5; i++) {
+      for (let i = 1; i < items.length; i++) {
         items[i].style.setProperty('grid-column', stackSideCards ? '1 / 21' : '13 / 21', 'important');
         items[i].style.setProperty('grid-row', stackSideCards ? 'auto' : String(i), 'important');
       }
@@ -2240,10 +2299,24 @@
       if (
         item.dataset.tmHeroThumbKey === key &&
         currentThumbUrl &&
-        images.some(img => img.src === currentThumbUrl || img.srcset.includes(currentThumbUrl))
+        images.some(img => img.src === currentThumbUrl)
       ) {
         return;
       }
+
+      // 封面还没有地址时先等它加载，才能判断该不该升级
+      const originalUrl = images.map(image => image.src).find(src => src.includes('ytimg.com')) || '';
+      if (!originalUrl) {
+        images[0].addEventListener('load', () => this.upgradeHeroThumbnail(), { once: true });
+        return;
+      }
+
+      // 只升级标准封面。带后缀的（_custom_N 是作者正在测试的多张封面之一，_live 是直播画面）
+      // 与 maxresdefault 不是同一张图，换掉会让大视频看起来像突然变成了另一个视频
+      if (!Constants.STANDARD_THUMB_PATTERN.test(originalUrl)) return;
+
+      if (item.dataset.tmHeroThumbPending === key) return;
+      item.dataset.tmHeroThumbPending = key;
 
       const candidates = heroIsMix
         ? [
@@ -2265,13 +2338,20 @@
 
       const minimumWidth = heroIsMix ? 320 : 640;
 
-      const applyCandidate = (url, width) => {
+      const clearPending = () => {
+        if (item.dataset.tmHeroThumbPending === key) delete item.dataset.tmHeroThumbPending;
+      };
+
+      const applyCandidate = (url) => {
+        const isCurrent = item.dataset.tmHeroThumbPending === key;
+        clearPending();
+        // 探测期间卡片可能已被 YouTube 换成别的视频或别的封面，这时不能再写入
+        if (!isCurrent || !images.some(image => image.src === originalUrl)) return;
         item.dataset.tmHeroThumbKey = key;
         item.dataset.tmHeroThumbUrl = url;
         for (const image of images) {
+          image.removeAttribute('srcset');
           image.src = url;
-          image.srcset = `${url} ${width || 1280}w`;
-          image.sizes = '(min-width: 1180px) 60vw, 100vw';
           image.loading = 'eager';
           image.fetchPriority = 'high';
           image.decoding = 'async';
@@ -2280,12 +2360,15 @@
 
       const tryCandidate = (index = 0) => {
         const url = candidates[index];
-        if (!url) return;
+        if (!url) {
+          clearPending();
+          return;
+        }
 
         const probe = new Image();
         probe.onload = () => {
           if (probe.naturalWidth >= minimumWidth || index === candidates.length - 1) {
-            applyCandidate(url, probe.naturalWidth);
+            applyCandidate(url);
           } else {
             tryCandidate(index + 1);
           }
@@ -3520,8 +3603,8 @@
             && mutation.target.matches('#contents.ytd-rich-grid-renderer, ytd-rich-item-renderer, ytd-rich-item-renderer > #content')
           ));
           if (feedChanged && document.documentElement.classList.contains('tm-youtube-layout-plus-home')) {
-            HomeLayout.markHeroSlots();
-            HomeLayout.trackRevealItems();
+            // 在浏览器绘制之前就把位置、缩略图尺寸一次排好，不等下面的防抖
+            HomeLayout.applyHeroInlineLayout();
           }
           Scheduler.scheduleApply(Constants.Timing.OBSERVER_APPLY_DEBOUNCE_MS);
         }
