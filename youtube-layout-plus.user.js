@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Layout Plus
 // @namespace    https://qazwsx123.uk/
-// @version      0.15.0
+// @version      0.16.0
 // @description  Home: collapse guide, fixed hero layout for the first 5 videos, then 4/5 col grid below, hide Shorts. Flat chip bar. Watch: hide recommendations sidebar and center the player/content, while preserving live chat on streams/replays and engagement panels. Adds topbar theme and home grid switchers.
 // @author       Codex
 // @match        https://www.youtube.com/*
@@ -19,7 +19,7 @@
   const Constants = {
     // ID 常量
     STYLE_ID: 'tm-youtube-layout-plus-style',
-    STYLE_VERSION: '0.15.0',
+    STYLE_VERSION: '0.16.0',
     THEME_SWITCHER_ID: 'tm-youtube-layout-plus-theme-switcher',
     HOME_GRID_SWITCHER_ID: 'tm-youtube-layout-plus-home-grid-switcher',
     THEME_STATUS_ID: 'tm-youtube-layout-plus-theme-status',
@@ -38,6 +38,7 @@
       HERO_MAIN: 'tm-youtube-layout-plus-hero-main',
       HERO_SIDE: 'tm-youtube-layout-plus-hero-side',
       HERO_PENDING: 'tm-youtube-layout-plus-hero-pending',
+      AD_BLOCKED: 'tm-youtube-layout-plus-ad-blocked',
       REVEAL_PENDING: 'tm-youtube-layout-plus-reveal-pending',
       REVEAL_IN: 'tm-youtube-layout-plus-reveal-in',
       WATCH_CHAT_OPEN: 'tm-youtube-layout-plus-watch-chat-open',
@@ -165,6 +166,8 @@
       homeGuideUserExpanded: false,
       lastAutoCollapsedWatchChatKey: '',
       watchChatSeenKey: '',
+      // 当前视频的方向（来自视频资料），同一个视频只判断一次
+      mainVideo: { id: '', isVertical: false },
     },
 
     // 主题状态
@@ -195,6 +198,12 @@
     },
 
     // 滚动入场动效
+    // 首页里的广告卡片
+    ads: {
+      observer: null,
+      seen: new WeakSet(),
+    },
+
     reveal: {
       observer: null,
       seen: new WeakSet(),
@@ -451,11 +460,11 @@
     },
 
     /**
-     * 检查互动面板
+     * 检查互动面板。广告面板会随广告自动弹开，不算在内，否则播放器会被挤窄
      */
     hasOpenEngagementPanel(watchFlexy) {
       return !!watchFlexy?.querySelector(
-        'ytd-engagement-panel-section-list-renderer[visibility="ENGAGEMENT_PANEL_VISIBILITY_EXPANDED"]'
+        'ytd-engagement-panel-section-list-renderer[visibility="ENGAGEMENT_PANEL_VISIBILITY_EXPANDED"]:not([target-id="engagement-panel-ads"])'
       );
     },
 
@@ -600,7 +609,7 @@
         }
 
         /* 频道页的横幅底色、@账号名和认证图标，YouTube 用页面打开时那个主题的颜色直接写进行内样式，
-           首页原地切换主题后再进频道页不会更新（深色下横幅变成一大片白，文字看不清），这里换成当前主题的颜色 */
+           原地切换主题后再进频道页不会更新（深色下横幅变成一大片白，文字看不清），这里换成当前主题的颜色 */
         html[${Constants.LOADED_THEME_ATTR}="light"][dark] .ytLightContainerShapeCone[style*="rgb(255, 255, 255) 90%"],
         html[${Constants.LOADED_THEME_ATTR}="dark"]:not([dark]) .ytLightContainerShapeCone[style*="rgb(15, 15, 15) 90%"] {
           background: var(--yt-sys-color-baseline--base-background) !important;
@@ -608,6 +617,32 @@
 
         html[${Constants.LOADED_THEME_ATTR}="light"][dark] [class*="ytContentMetadataViewModel"][style*="color: rgb(15, 15, 15)"],
         html[${Constants.LOADED_THEME_ATTR}="dark"]:not([dark]) [class*="ytContentMetadataViewModel"][style*="color: rgb(241, 241, 241)"] {
+          color: var(--yt-sys-color-baseline--text-primary) !important;
+        }
+
+        /* 播放页同理：简介的正文、链接、@频道的底色，以及简介下方列表的文字和图标 */
+        html[${Constants.LOADED_THEME_ATTR}="light"][dark] ytd-watch-flexy .ytAttributedStringLinkInheritColor[style*="color: rgb(19, 19, 19)"],
+        html[${Constants.LOADED_THEME_ATTR}="dark"]:not([dark]) ytd-watch-flexy .ytAttributedStringLinkInheritColor[style*="color: rgb(255, 255, 255)"] {
+          color: var(--yt-sys-color-baseline--text-primary) !important;
+        }
+
+        html[${Constants.LOADED_THEME_ATTR}="light"][dark] ytd-watch-flexy .ytAttributedStringLinkInheritColor[style*="color: rgb(6, 95, 212)"],
+        html[${Constants.LOADED_THEME_ATTR}="dark"]:not([dark]) ytd-watch-flexy .ytAttributedStringLinkInheritColor[style*="color: rgb(62, 166, 255)"] {
+          color: var(--yt-sys-color-baseline--call-to-action) !important;
+        }
+
+        html[${Constants.LOADED_THEME_ATTR}="light"][dark] ytd-watch-flexy .ytAttributedStringHost span[style*="background-color: rgba(0, 0, 0, 0.05)"],
+        html[${Constants.LOADED_THEME_ATTR}="dark"]:not([dark]) ytd-watch-flexy .ytAttributedStringHost span[style*="background-color: rgba(255, 255, 255, 0.1)"] {
+          background-color: var(--yt-sys-color-baseline--additive-background) !important;
+        }
+
+        html[${Constants.LOADED_THEME_ATTR}="light"][dark] [class*="ytListItemViewModel"][style*="color: rgb(96, 96, 96)"],
+        html[${Constants.LOADED_THEME_ATTR}="dark"]:not([dark]) [class*="ytListItemViewModel"][style*="color: rgb(170, 170, 170)"] {
+          color: var(--yt-sys-color-baseline--text-secondary) !important;
+        }
+
+        /* 文字稿里当前这句的时间戳，颜色在列表画出来时就定了 */
+        html:is([${Constants.LOADED_THEME_ATTR}="light"][dark], [${Constants.LOADED_THEME_ATTR}="dark"]:not([dark])) .ytwTranscriptSegmentViewModelTimestampActive {
           color: var(--yt-sys-color-baseline--text-primary) !important;
         }
 
@@ -1070,6 +1105,12 @@
         html.tm-youtube-layout-plus-home ytd-rich-section-renderer:not(:has(ytd-feed-nudge-renderer)),
         html.tm-youtube-layout-plus-home ytd-rich-shelf-renderer,
         html.tm-youtube-layout-plus-home ytd-reel-shelf-renderer {
+          display: none !important;
+        }
+
+        /* 广告被拦截后留下的空卡片：内容只是被隐藏，或已经整个删掉（不收起会被当成大视频，把顶部压塌） */
+        html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer.${Classes.AD_BLOCKED}:has(ytd-ad-slot-renderer),
+        html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer:empty {
           display: none !important;
         }
 
@@ -2171,6 +2212,11 @@
           display: none !important;
         }
 
+        /* 广告面板会随广告自动弹开，不让它占用侧栏 */
+        html.tm-youtube-layout-plus-watch ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-ads"] {
+          display: none !important;
+        }
+
         /* 播放页没有左侧小导航栏；从别的页面进来时 YouTube 要稍后才收掉它和给它留的边距 */
         html.tm-youtube-layout-plus-watch ytd-mini-guide-renderer,
         html.${Classes.ROUTE_TRANSITION} tp-yt-app-drawer#guide {
@@ -2570,7 +2616,11 @@
       State.hero.slots = slots;
       document.documentElement.classList.toggle(Constants.Classes.HERO_PENDING, fillPending);
 
-      for (const item of document.querySelectorAll(`#contents.ytd-rich-grid-renderer > .${HERO_SLOT}`)) {
+      // 卡片被拦截器删掉后，YouTube 会拿旧卡片去装别的内容：类名被重置，写在元素上的位置却还在，
+      // 所以两种标记都要查，否则那张卡片会盖在大视频上
+      for (const item of document.querySelectorAll(
+        `#contents.ytd-rich-grid-renderer > :is(.${HERO_SLOT}, [style*="grid-area"], [style*="grid-column"])`
+      )) {
         if (slots.includes(item)) continue;
         item.classList.remove(HERO_SLOT, HERO_MAIN, HERO_SIDE, HERO_MIX, ...sideClasses);
         item.style.removeProperty('grid-column');
@@ -2590,10 +2640,36 @@
     },
 
     /**
+     * 广告拦截器有时只隐藏广告内容，外层的空卡片还占着一格。把外层一起收起，由后面的视频补上。
+     * 有的拦截器要等广告出现后才动手，那时广告的尺寸会变，靠尺寸监听再判断一次
+     */
+    collapseBlockedAds() {
+      State.ads.observer ||= new ResizeObserver((entries) => {
+        for (const { target } of entries) this.updateBlockedAd(target);
+      });
+
+      for (const ad of document.querySelectorAll(
+        '#contents.ytd-rich-grid-renderer > ytd-rich-item-renderer ytd-ad-slot-renderer'
+      )) {
+        this.updateBlockedAd(ad);
+        if (State.ads.seen.has(ad)) continue;
+        State.ads.seen.add(ad);
+        State.ads.observer.observe(ad);
+      }
+    },
+
+    updateBlockedAd(ad) {
+      const layout = ad.querySelector('ytd-in-feed-ad-layout-renderer');
+      const isBlocked = [ad, layout].some(element => element && window.getComputedStyle(element).display === 'none');
+      ad.closest('ytd-rich-item-renderer')?.classList.toggle(Constants.Classes.AD_BLOCKED, isBlocked);
+    },
+
+    /**
      * 应用 Hero 内联布局
      */
     applyHeroInlineLayout() {
       this.trackRevealItems();
+      this.collapseBlockedAds();
       const items = this.markHeroSlots();
       if (!items.length) return;
 
@@ -2935,15 +3011,44 @@
     },
 
     /**
-     * 更新视频方向
+     * 更新视频方向。广告和正片共用同一个播放器，竖版广告的尺寸不能算作正片的，
+     * 所以优先看视频资料；资料里没有尺寸时才看播放器，且广告期间保持不变
      */
     updateVideoOrientation() {
-      const video = document.querySelector('#movie_player video.html5-main-video');
-      const width = video?.videoWidth || 0;
-      const height = video?.videoHeight || 0;
-      const isVertical = width > 0 && height / width >= 1.12;
-      document.documentElement.classList.toggle(Constants.Classes.WATCH_VERTICAL, isVertical);
+      const root = document.documentElement.classList;
+      const player = document.querySelector('#movie_player');
+      const isVerticalSize = (width, height) => width > 0 && height / width >= 1.12;
+
+      let isVertical = this.getMainVideoOrientation(player, isVerticalSize);
+      if (isVertical === null) {
+        const video = player?.querySelector('video.html5-main-video');
+        isVertical = player?.classList.contains('ad-showing')
+          ? root.contains(Constants.Classes.WATCH_VERTICAL)
+          : isVerticalSize(video?.videoWidth || 0, video?.videoHeight || 0);
+      }
+      root.toggle(Constants.Classes.WATCH_VERTICAL, isVertical);
       return isVertical;
+    },
+
+    /**
+     * 从当前视频自己的资料里判断是否竖屏；资料还没到或没有尺寸时返回 null
+     */
+    getMainVideoOrientation(player, isVerticalSize) {
+      const videoId = Utils.extractVideoId(location.href);
+      if (!videoId) return null;
+
+      const { mainVideo } = State.layout;
+      if (mainVideo.id === videoId) return mainVideo.isVertical;
+
+      for (const response of [player?.getPlayerResponse?.(), DOM.getWatchFlexy()?.playerData]) {
+        // 切换视频的瞬间可能还是上一个视频的资料
+        if (response?.videoDetails?.videoId !== videoId) continue;
+        const format = response.streamingData?.adaptiveFormats?.find(({ width, height }) => width && height);
+        if (!format) continue;
+        State.layout.mainVideo = { id: videoId, isVertical: isVerticalSize(format.width, format.height) };
+        return State.layout.mainVideo.isVertical;
+      }
+      return null;
     },
 
     /**
@@ -3152,13 +3257,14 @@
     },
 
     /**
-     * 首页原地切换主题：保存选择仍交给 YouTube，只是不让它重开页面，因此推荐列表不变。
+     * 首页和播放页原地切换主题：保存选择仍交给 YouTube，只是不让它重开页面，
+     * 因此推荐列表不变、视频不中断。
      * 返回 false 表示当前页面不适用，由调用方改走官方切换（会重开页面）
      */
     switchInPlace(mode) {
       const app = DOM.getApp();
       if (
-        !DOM.isHomePage()
+        !(DOM.isHomePage() || DOM.isWatchPage())
         || typeof app?.unregisterActionMap !== 'function'
         || typeof app.registerActionMap !== 'function'
         || typeof app.onDarkModeToggledAction !== 'function'
@@ -3197,8 +3303,62 @@
       }
 
       this.syncMasthead(dark);
-      if (dark !== wasDark) this.resetCachedChannelHeader();
+      if (dark !== wasDark) {
+        this.resetCachedChannelHeader();
+        this.refreshWatchPage(dark);
+      }
       return true;
+    },
+
+    /**
+     * 播放页里有几处只在创建时读一次主题，切换后要逐个更新。
+     * 在首页切换时播放页可能还留在后台，同样要处理，否则下次打开视频仍是旧主题的氛围光
+     */
+    refreshWatchPage(dark) {
+      const watchFlexy = document.querySelector('ytd-watch-flexy');
+      if (!watchFlexy) return;
+      for (const refresh of [this.refreshAmbientGlow, this.reloadLiveChat]) {
+        try {
+          refresh.call(this, watchFlexy, dark);
+        } catch (error) {
+          console.debug('YouTube Layout Plus watch theme refresh failed:', error);
+        }
+      }
+    },
+
+    /**
+     * 播放器四周的氛围光：深色主题才有，由播放页的控制器按它自己记下的主题开关
+     */
+    refreshAmbientGlow(watchFlexy, dark) {
+      if ('isDarkTheme' in watchFlexy) watchFlexy.isDarkTheme = dark;
+      const controller = Object.values(watchFlexy.watchController?.watchCinematicManager || {}).find(value => (
+        value && typeof value === 'object' && 'isDarkModeEnabled' in value && typeof value.update === 'function'
+      ));
+      if (!controller) return;
+
+      // 剧院模式下两种主题都有光效，先关再开，让它按新主题重建
+      const wasEnabled = controller.isEnabled?.() && typeof controller.setSetting === 'function';
+      if (wasEnabled) controller.setSetting(false);
+      controller.isDarkModeEnabled = dark;
+      if (wasEnabled) controller.setSetting(true);
+      else controller.update();
+    },
+
+    /**
+     * 直播聊天是内嵌的独立页面，样式表只带打开时那个主题的配色，只能单独重新加载它
+     */
+    reloadLiveChat(watchFlexy, dark) {
+      const chatDocument = DOM.safeGetIframeDocument(
+        watchFlexy.querySelector('ytd-live-chat-frame')?.querySelector('#chatframe, iframe')
+      );
+      if (!chatDocument?.querySelector('yt-live-chat-app')) return;
+      if (chatDocument.documentElement.hasAttribute('dark') === dark) return;
+
+      // 地址里可能带着打开时的主题，原样刷新不会变
+      const url = new URL(chatDocument.location.href);
+      if (dark) url.searchParams.set('dark_theme', 'true');
+      else url.searchParams.delete('dark_theme');
+      chatDocument.location.replace(url.href);
     },
 
     /**
@@ -3246,9 +3406,11 @@
       // 以深色打开的页面会留下一次性的"强制深色"标记，不清掉的话下次站内跳转时顶栏会变回深色
       masthead.isDarkThemeForced = false;
       masthead.pageDarkTheme = dark;
+      // 剧院模式下两种主题的顶栏都是黑的
+      const mastheadDark = dark || (DOM.isWatchPage() && !!masthead.theater);
       // 值相同时不会触发重算，先拨到相反的值
-      if (masthead.dark === dark) masthead.dark = !dark;
-      masthead.dark = dark;
+      if (masthead.dark === mastheadDark) masthead.dark = !mastheadDark;
+      masthead.dark = mastheadDark;
     },
 
     /**
@@ -3828,6 +3990,7 @@
       if (change === 'append') {
         // 只是往下滚动加载了更多卡片，顶部不受影响
         HomeLayout.trackRevealItems();
+        HomeLayout.collapseBlockedAds();
         return;
       }
       if (change === 'feed') {
@@ -3839,7 +4002,8 @@
 
     /**
      * 判断一条首页变化要怎么处理：
-     * feed 影响顶部 5 张卡片；append 只在后面追加；other 需要稍后检查一遍；空字符串表示无关
+     * feed 影响顶部 5 张卡片；append 只在后面追加（或后面的卡片里补进了广告）；
+     * other 需要稍后检查一遍；空字符串表示无关
      */
     classifyHomeMutation({ target, addedNodes, removedNodes }) {
       const slots = State.hero.slots;
@@ -3862,7 +4026,9 @@
 
       const item = target.closest('ytd-rich-item-renderer');
       if (item) {
-        if (slotsFilled && !slots.includes(item)) return '';
+        if (slotsFilled && !slots.includes(item)) {
+          return [...addedNodes].some(node => node.localName === 'ytd-ad-slot-renderer') ? 'append' : '';
+        }
         return target === item || target.parentElement === item ? 'feed' : 'other';
       }
 
