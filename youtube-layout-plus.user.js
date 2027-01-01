@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Layout Plus
 // @namespace    https://qazwsx123.uk/
-// @version      0.16.0
+// @version      0.17.0
 // @description  Home: collapse guide, fixed hero layout for the first 5 videos, then 4/5 col grid below, hide Shorts. Flat chip bar. Watch: hide recommendations sidebar and center the player/content, while preserving live chat on streams/replays and engagement panels. Adds topbar theme and home grid switchers.
 // @author       Codex
 // @match        https://www.youtube.com/*
@@ -19,7 +19,7 @@
   const Constants = {
     // ID 常量
     STYLE_ID: 'tm-youtube-layout-plus-style',
-    STYLE_VERSION: '0.16.0',
+    STYLE_VERSION: '0.17.0',
     THEME_SWITCHER_ID: 'tm-youtube-layout-plus-theme-switcher',
     HOME_GRID_SWITCHER_ID: 'tm-youtube-layout-plus-home-grid-switcher',
     THEME_STATUS_ID: 'tm-youtube-layout-plus-theme-status',
@@ -39,8 +39,6 @@
       HERO_SIDE: 'tm-youtube-layout-plus-hero-side',
       HERO_PENDING: 'tm-youtube-layout-plus-hero-pending',
       AD_BLOCKED: 'tm-youtube-layout-plus-ad-blocked',
-      REVEAL_PENDING: 'tm-youtube-layout-plus-reveal-pending',
-      REVEAL_IN: 'tm-youtube-layout-plus-reveal-in',
       WATCH_CHAT_OPEN: 'tm-youtube-layout-plus-watch-chat-open',
       WATCH_CHAT_COLLAPSED: 'tm-youtube-layout-plus-watch-chat-collapsed',
       GUIDE_AUTO_COLLAPSED: 'tm-youtube-layout-plus-guide-auto-collapsed',
@@ -108,10 +106,6 @@
 
     // 标准封面文件名（不带 _custom_N、_live 等后缀）
     STANDARD_THUMB_PATTERN: /\/(?:maxresdefault|hq720|sddefault|hqdefault|mqdefault|default|0)\.(?:jpg|webp)(?:[?#]|$)/,
-
-    REVEAL_ANIMATION_NAME: 'tm-youtube-layout-plus-reveal',
-    REVEAL_STAGGER_MS: 40,
-    REVEAL_STAGGER_MAX_STEPS: 6,
 
     // Cookie 位掩码
     PREF_F6_DARK_BIT: 0x400,
@@ -197,17 +191,10 @@
       fitFrame: 0,
     },
 
-    // 滚动入场动效
     // 首页里的广告卡片
     ads: {
       observer: null,
       seen: new WeakSet(),
-    },
-
-    reveal: {
-      observer: null,
-      seen: new WeakSet(),
-      primed: false,
     },
   };
 
@@ -1097,9 +1084,11 @@
           grid-column: 1 / -1 !important;
         }
 
-        /* 列表末尾的“加载更多”占位块独占一行；否则会挤进最后一张卡片旁边的一条窄轨道，被压得很高，把那一行卡片也撑成长条 */
+        /* 列表末尾的“加载更多”占位块默认独占一行；最后一行没排满时由脚本改成刚好补满缺口的宽度 */
         html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-continuation-item-renderer {
-          grid-column: 1 / -1 !important;
+          grid-column: span var(--tm-loading-span, 20) !important;
+          min-width: 0 !important;
+          align-self: stretch !important;
         }
 
         html.tm-youtube-layout-plus-home ytd-rich-section-renderer:not(:has(ytd-feed-nudge-renderer)),
@@ -1494,7 +1483,7 @@
 
         html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer .ytThumbnailViewModelImage img,
         html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer ytd-thumbnail yt-image img {
-          transition: transform 420ms cubic-bezier(0.2, 0.7, 0.2, 1) !important;
+          transition: transform 420ms cubic-bezier(0.2, 0.7, 0.2, 1), opacity 240ms ease !important;
         }
 
         html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer:is(:hover, .${Classes.CARD_HOVER}) .ytThumbnailViewModelImage img,
@@ -1952,33 +1941,117 @@
           overflow: hidden !important;
         }
 
-        /* 滚动入场动效：进入视口前隐藏，进入时淡入 + 轻微上浮，同一行依次错开 */
-        @keyframes ${Constants.REVEAL_ANIMATION_NAME} {
-          from {
-            opacity: 0;
-            translate: 0 14px;
-          }
-          to {
-            opacity: 1;
-            translate: 0 0;
-          }
+        /* 往下滚动加载新视频：占位卡与真正的卡片同尺寸、同位置，只补满一行，内容到了原地换上。
+           除了封面图淡入，没有别的动画。YouTube 的占位块有新旧两种结构，这里都照顾到 */
+        html.tm-youtube-layout-plus-home {
+          --tm-skeleton-bg: rgba(15, 15, 15, 0.07);
         }
 
-        html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer.${Classes.REVEAL_PENDING} {
-          opacity: 0 !important;
+        html[dark].tm-youtube-layout-plus-home {
+          --tm-skeleton-bg: rgba(255, 255, 255, 0.08);
         }
 
-        html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer.${Classes.REVEAL_IN} {
-          animation: ${Constants.REVEAL_ANIMATION_NAME} 360ms cubic-bezier(0.22, 1, 0.36, 1) var(--tm-reveal-delay, 0ms) backwards !important;
+        html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-continuation-item-renderer :is(.ytdGhostGridRendererGhostGrid, .ytdGhostGridViewModelHost) {
+          display: grid !important;
+          grid-template-columns: repeat(var(--tm-loading-span, 20), minmax(0, 1fr)) !important;
+          grid-template-rows: minmax(min-content, 1fr) !important;
+          grid-auto-rows: 0 !important; /* 第一行之后的占位卡高度归零并被裁掉，不留落单的 */
+          gap: 0 16px !important;
+          width: 100% !important;
+          max-width: none !important;
+          margin: 0 !important;
+          overflow: clip !important;
+        }
+
+        /* 与同一行的卡片等高 */
+        html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-continuation-item-renderer > #ghost-cards {
+          flex: 1 1 auto !important;
+        }
+
+        html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-continuation-item-renderer > #ghost-cards :is(ytd-ghost-grid-renderer, .ytdGhostGridRendererGhostGrid, .ytdGhostGridViewModelHost) {
+          height: 100% !important;
+        }
+
+        html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-continuation-item-renderer :is(.ytdGhostGridRendererGhostCard, .ytdGhostGridViewModelGhostCardLayout) {
+          grid-column: span var(--tm-home-grid-card-span, 4) !important;
+          width: auto !important;
+          min-width: 0 !important;
+          max-width: none !important;
+          margin: 0 !important;
+          padding: 6px 6px 12px !important;
+          box-sizing: border-box !important;
+          border-radius: var(--tm-radius) !important;
+          background: var(--tm-tile-bg) !important;
+          box-shadow: inset 0 0 0 1px var(--tm-tile-ring) !important;
+        }
+
+        html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-continuation-item-renderer :is(.ytdGhostGridRendererSkeletonBgColor, .ytGhostGridViewModelGhostColor) {
+          background: var(--tm-skeleton-bg) !important;
+          animation: none !important;
+        }
+
+        html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-continuation-item-renderer .ytGhostGridViewModelGhostColor::after {
+          display: none !important;
+        }
+
+        html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-continuation-item-renderer :is(.ytdGhostGridRendererRichThumbnail, .ytGhostGridViewModelThumbnail) {
+          border-radius: calc(var(--tm-radius) - 6px) !important;
+        }
+
+        /* 文字区与真正的卡片等高：两行标题 42px + 两行信息 38px */
+        html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-continuation-item-renderer :is(.ytdGhostGridRendererDetails, .ytGhostGridViewModelDetails) {
+          height: 80px !important;
+          margin: 12px 4px 0 !important;
+        }
+
+        html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-continuation-item-renderer :is(.ytdGhostGridRendererChannelAvatar, .ytGhostGridViewModelChannelAvatar) {
+          flex: 0 0 auto !important;
+          margin: 0 8px 0 0 !important;
+        }
+
+        html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-continuation-item-renderer :is(.ytdGhostGridRendererTextShell, .ytGhostGridViewModelTextShell) {
+          height: 12px !important;
+          margin: 4px 0 8px !important;
+          padding: 0 !important;
+          border-radius: 6px !important;
+        }
+
+        /* 已经有占位卡，不再另外转圈 */
+        html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-continuation-item-renderer > #ghost-cards:not([hidden]):not(:empty) ~ tp-yt-paper-spinner {
+          display: none !important;
+        }
+
+        /* 封面和头像加载完之前显示同色底块，图片到了再淡入；底块等淡入结束才撤掉，中间不会闪一下。
+           用过渡而不是动画：从播放页返回首页时，已经加载好的图片不会重新淡入 */
+        html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer :is(.ytThumbnailViewModelImage, .ytSpecAvatarShapeHost div:has(> img.ytCoreImageHost)) {
+          transition: background-color 0s linear 240ms;
+        }
+
+        html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer :is(.ytThumbnailViewModelImage, .ytSpecAvatarShapeHost div):has(> img.ytCoreImageHost:not(.ytCoreImageLoaded)) {
+          background-color: var(--tm-skeleton-bg);
+          transition: none;
+        }
+
+        /* 图片广告的模糊底图，加载前原本是一块黑 */
+        html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer .ytwTopLandscapeImageLayoutViewModelHostImageHoverOverlayContainerBackgroundImage {
+          background-color: var(--tm-skeleton-bg) !important;
+        }
+
+        html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer .ytSpecAvatarShapeHost div:has(> img.ytCoreImageHost) {
+          border-radius: 50%;
+        }
+
+        html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer img.ytCoreImageHost {
+          transition: opacity 240ms ease;
+        }
+
+        html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer img.ytCoreImageHost:not(.ytCoreImageLoaded) {
+          opacity: 0;
         }
 
         @media (prefers-reduced-motion: reduce) {
-          html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer.${Classes.REVEAL_PENDING} {
-            opacity: 1 !important;
-          }
-
-          html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer.${Classes.REVEAL_IN} {
-            animation: none !important;
+          html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer img.ytCoreImageHost {
+            transition: none;
           }
         }
 
@@ -2130,6 +2203,10 @@
           html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer:not(.${Classes.HERO_SLOT}) {
             grid-column: 1 / 21 !important;
             grid-row: auto !important;
+          }
+
+          html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-continuation-item-renderer :is(.ytdGhostGridRendererGhostCard, .ytdGhostGridViewModelGhostCardLayout) {
+            grid-column: 1 / 21 !important;
           }
 
           html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer.${Classes.HERO_SIDE}:not(.${Classes.HERO_MAIN}) ytd-thumbnail,
@@ -2495,84 +2572,6 @@
     },
 
     /**
-     * 播放一张卡片的入场动效
-     */
-    playReveal(item, step = 0) {
-      const { REVEAL_PENDING, REVEAL_IN } = Constants.Classes;
-      const delay = Math.min(step, Constants.REVEAL_STAGGER_MAX_STEPS) * Constants.REVEAL_STAGGER_MS;
-      item.style.setProperty('--tm-reveal-delay', `${delay}ms`);
-      item.classList.remove(REVEAL_PENDING);
-      item.classList.add(REVEAL_IN);
-    },
-
-    /**
-     * 动效结束后清掉标记，避免页面隐藏再显示（SPA 往返）时整页重播
-     */
-    finishReveal(item) {
-      item.classList.remove(Constants.Classes.REVEAL_IN, Constants.Classes.REVEAL_PENDING);
-      item.style.removeProperty('--tm-reveal-delay');
-    },
-
-    ensureRevealObserver() {
-      if (State.reveal.observer || !('IntersectionObserver' in window)) return;
-
-      State.reveal.observer = new IntersectionObserver((entries) => {
-        const entering = entries
-          .filter(entry => entry.isIntersecting)
-          .sort((a, b) => (
-            Math.round(a.boundingClientRect.top - b.boundingClientRect.top)
-            || a.boundingClientRect.left - b.boundingClientRect.left
-          ));
-
-        entering.forEach((entry, index) => {
-          State.reveal.observer.unobserve(entry.target);
-          this.playReveal(entry.target, index);
-        });
-      }, { rootMargin: '0px 0px -4% 0px', threshold: 0.04 });
-    },
-
-    /**
-     * 登记新出现的卡片：视口下方的先隐藏、等滚动到再入场；
-     * 之后新加载且已在视口内的直接入场；脚本启动时已经显示的不动。
-     */
-    trackRevealItems() {
-      if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-      this.ensureRevealObserver();
-      const observer = State.reveal.observer;
-      if (!observer) return;
-
-      const items = DOM.getRichGridItems();
-      const fresh = items.filter(item => !State.reveal.seen.has(item));
-      if (!fresh.length) return;
-
-      // YouTube 首屏分两批渲染（先 3 张，约 0.1 秒后补齐），凑满 Hero 区之前都算首屏，
-      // 否则第二批里的小卡会比大视频晚一拍淡入
-      const primed = State.reveal.primed;
-      if (items.length >= 5) State.reveal.primed = true;
-
-      const viewportHeight = window.innerHeight;
-      const immediate = [];
-
-      // 先一次量完再改样式；边量边改会让浏览器每张卡片都重新计算一遍
-      const rects = fresh.map(item => item.getBoundingClientRect());
-      for (const [index, item] of fresh.entries()) {
-        State.reveal.seen.add(item);
-        const rect = rects[index];
-        if (rect.width === 0 && rect.height === 0) continue;
-
-        if (rect.top < viewportHeight) {
-          if (primed) immediate.push(item);
-          continue;
-        }
-
-        item.classList.add(Constants.Classes.REVEAL_PENDING);
-        observer.observe(item);
-      }
-
-      immediate.forEach((item, index) => this.playReveal(item, index));
-    },
-
-    /**
      * 不足 5 张卡片时，是否先按 Hero 布局摆放。
      * 加载过程中先到的几张直接放进最终位置，后面的补上来时顶部就不会重排；
      * 超过宽限时间仍不足 5 张，说明内容本来就少，退回普通网格。
@@ -2646,6 +2645,7 @@
     collapseBlockedAds() {
       State.ads.observer ||= new ResizeObserver((entries) => {
         for (const { target } of entries) this.updateBlockedAd(target);
+        this.fitLoadingRow();
       });
 
       for (const ad of document.querySelectorAll(
@@ -2665,14 +2665,48 @@
     },
 
     /**
+     * 最后一行没排满时，让“加载更多”的占位卡接在最后一张卡片后面，正好补满这一行；
+     * 已经排满就另起一整行。新视频到了直接落在占位卡的位置上
+     */
+    fitLoadingRow() {
+      const loader = document.querySelector('#contents.ytd-rich-grid-renderer > ytd-continuation-item-renderer');
+      if (!loader) return;
+
+      let last = loader.previousElementSibling;
+      while (last && !last.offsetWidth) last = last.previousElementSibling;
+
+      let span = 0;
+      if (
+        last?.localName === 'ytd-rich-item-renderer'
+        && !last.classList.contains(Constants.Classes.HERO_SLOT)
+        && !document.documentElement.classList.contains(Constants.Classes.HERO_PENDING)
+        && loader.querySelector('.ytdGhostGridRendererGhostCard, .ytdGhostGridViewModelGhostCardLayout')
+      ) {
+        const style = window.getComputedStyle(loader.parentElement);
+        const gap = parseFloat(style.columnGap) || 0;
+        const grid = loader.parentElement.getBoundingClientRect();
+        const left = grid.left + parseFloat(style.paddingLeft);
+        const right = grid.right - parseFloat(style.paddingRight);
+        const trackSize = (right - left + gap) / Constants.Layout.HOME_GRID_TRACK_COUNT;
+        span = Math.round((right - last.getBoundingClientRect().right) / trackSize);
+      }
+      loader.style.setProperty('--tm-loading-span', String(span || Constants.Layout.HOME_GRID_TRACK_COUNT));
+    },
+
+    /**
      * 应用 Hero 内联布局
      */
     applyHeroInlineLayout() {
-      this.trackRevealItems();
       this.collapseBlockedAds();
       const items = this.markHeroSlots();
-      if (!items.length) return;
+      if (items.length) this.placeHeroSlots(items);
+      this.fitLoadingRow();
+    },
 
+    /**
+     * 把大视频和右侧小卡放到各自的位置
+     */
+    placeHeroSlots(items) {
       const stackSideCards = window.matchMedia(Constants.Layout.HOME_SIDE_CARDS_STACK_MEDIA).matches;
       const heroIsMix = DOM.isHomeHeroMixCard(items[0]);
 
@@ -3989,8 +4023,8 @@
 
       if (change === 'append') {
         // 只是往下滚动加载了更多卡片，顶部不受影响
-        HomeLayout.trackRevealItems();
         HomeLayout.collapseBlockedAds();
+        HomeLayout.fitLoadingRow();
         return;
       }
       if (change === 'feed') {
@@ -4109,13 +4143,6 @@
           Scheduler.scheduleApply(120);
         }
       }, true);
-
-      const onRevealEnd = (event) => {
-        if (event.animationName !== Constants.REVEAL_ANIMATION_NAME) return;
-        if (event.target instanceof HTMLElement) HomeLayout.finishReveal(event.target);
-      };
-      document.addEventListener('animationend', onRevealEnd, true);
-      document.addEventListener('animationcancel', onRevealEnd, true);
 
       // 悬停预览播放器全页共用、不在卡片里，盖上来后卡片就失去 :hover。
       // 这里记住鼠标所在的卡片：鼠标移到预览上时保持不变，描边、底色和三点菜单才不会闪一下又消失；
