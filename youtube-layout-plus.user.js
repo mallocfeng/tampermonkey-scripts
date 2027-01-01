@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Layout Plus
 // @namespace    https://qazwsx123.uk/
-// @version      0.13.0
+// @version      0.14.0
 // @description  Home: collapse guide, fixed hero layout for the first 5 videos, then 4/5 col grid below, hide Shorts. Flat chip bar. Watch: hide recommendations sidebar and center the player/content, while preserving live chat on streams/replays and engagement panels. Adds topbar theme and home grid switchers.
 // @author       Codex
 // @match        https://www.youtube.com/*
@@ -18,7 +18,7 @@
   const Constants = {
     // ID 常量
     STYLE_ID: 'tm-youtube-layout-plus-style',
-    STYLE_VERSION: '0.13.0',
+    STYLE_VERSION: '0.14.0',
     THEME_SWITCHER_ID: 'tm-youtube-layout-plus-theme-switcher',
     HOME_GRID_SWITCHER_ID: 'tm-youtube-layout-plus-home-grid-switcher',
     THEME_STATUS_ID: 'tm-youtube-layout-plus-theme-status',
@@ -64,6 +64,11 @@
       { mode: 'light', label: 'Light', actionName: 'yt-signal-action-toggle-dark-theme-off' },
       { mode: 'dark', label: 'Dark', actionName: 'yt-signal-action-toggle-dark-theme-on' },
     ],
+
+    // 主题切换后 YouTube 在页面内广播的通知。ytd-app 收到后会重开整页（首页推荐随之换一批），
+    // 其余组件只是更新自己的配色
+    THEME_TOGGLED_ACTION: 'yt-dark-mode-toggled-action',
+    THEME_TOGGLED_APP_HANDLERS: { 'yt-dark-mode-toggled-action': 'onDarkModeToggledAction' },
 
     // 布局配置
     Layout: {
@@ -151,6 +156,8 @@
       lastRenderedMode: null,
       lastRenderedDisabled: null,
       lastPersistedMode: null,
+      // 页面打开时是否为深色：YouTube 下发的样式表以它为默认主题
+      pageLoadedDark: null,
     },
 
     // 网格状态
@@ -233,19 +240,19 @@
     },
 
     /**
-     * 从 Cookie 获取主题模式
+     * 从 Cookie 获取主题模式；没有存过明确选择时为 auto，只有解析失败才返回 null
      */
     getThemeModeFromCookie() {
       const prefEntries = document.cookie
         .split('; ')
         .filter(entry => entry.startsWith('PREF='));
       const lastEntry = prefEntries[prefEntries.length - 1];
-      if (!lastEntry) return null;
+      if (!lastEntry) return 'auto';
 
       try {
         const pref = decodeURIComponent(lastEntry.slice(5));
         const f6Match = pref.match(/(?:^|&)f6=([0-9a-fA-F]+)/);
-        if (!f6Match) return null;
+        if (!f6Match) return 'auto';
 
         const f6 = parseInt(f6Match[1], 16);
         if (!Number.isFinite(f6)) return null;
@@ -264,6 +271,14 @@
      */
     inferThemeMode() {
       return document.documentElement.hasAttribute('dark') ? 'dark' : 'light';
+    },
+
+    /**
+     * 某个主题模式最终是否显示为深色
+     */
+    isDarkForMode(mode) {
+      return mode === 'dark'
+        || (mode === 'auto' && window.matchMedia('(prefers-color-scheme: dark)').matches);
     },
 
     /**
@@ -3256,6 +3271,7 @@
     init() {
       State.theme.currentMode = Storage.loadThemeMode();
       State.theme.lastPersistedMode = State.theme.currentMode;
+      State.theme.pageLoadedDark = document.documentElement.hasAttribute('dark');
     },
 
     /**
@@ -3270,14 +3286,19 @@
      */
     dispatchSignal(mode) {
       const actionName = this.getActionName(mode);
-      if (!actionName) return false;
+      return actionName ? this.dispatchAction(actionName) : false;
+    },
 
+    /**
+     * 派发 YouTube 页面内动作
+     */
+    dispatchAction(actionName, args = []) {
       const target = DOM.getApp() || document.documentElement;
       try {
         target.dispatchEvent(new CustomEvent('yt-action', {
           detail: {
             actionName,
-            args: [],
+            args,
             optionalAction: false,
             returnValue: [],
           },
@@ -3290,6 +3311,86 @@
         console.debug('YouTube Layout Plus theme dispatch failed:', error);
         return false;
       }
+    },
+
+    /**
+     * 首页原地切换主题：保存选择仍交给 YouTube，只是不让它重开页面，因此推荐列表不变。
+     * 返回 false 表示当前页面不适用，由调用方改走官方切换（会重开页面）
+     */
+    switchInPlace(mode) {
+      const app = DOM.getApp();
+      if (
+        !DOM.isHomePage()
+        || typeof app?.unregisterActionMap !== 'function'
+        || typeof app.registerActionMap !== 'function'
+      ) return false;
+
+      const html = document.documentElement;
+      const dark = Utils.isDarkForMode(mode);
+      const wasDark = html.hasAttribute('dark');
+      const setThemeAttributes = (isDark) => {
+        html.toggleAttribute('dark', isDark);
+        // 以深色打开的页面，样式表默认值就是深色，只去掉 dark 不会变浅，需要显式标记 light
+        html.toggleAttribute('light', !isDark);
+      };
+      const actionName = Constants.THEME_TOGGLED_ACTION;
+      let notified = false;
+      const onAction = (event) => {
+        if (event.detail?.actionName === actionName) notified = true;
+      };
+
+      this.scopeLoadedThemeOverrides();
+      app.unregisterActionMap(Constants.THEME_TOGGLED_APP_HANDLERS);
+      window.addEventListener('yt-action', onAction, true);
+      try {
+        // 组件收到通知时会读这两个属性，要先改好再派发
+        setThemeAttributes(dark);
+        if (!this.dispatchSignal(mode)) {
+          setThemeAttributes(wasDark);
+          return false;
+        }
+        // 之前是"跟随系统"时，YouTube 以页面属性判断当前主题，会认为没有变化而不发通知
+        if (dark !== wasDark && !notified) this.dispatchAction(actionName, [dark]);
+      } finally {
+        window.removeEventListener('yt-action', onAction, true);
+        app.registerActionMap(Constants.THEME_TOGGLED_APP_HANDLERS);
+      }
+
+      this.syncMasthead(dark);
+      return true;
+    },
+
+    /**
+     * YouTube 样式表里有一条 :root:root 规则，写死了页面打开时那个主题的几种颜色，
+     * 原地切到另一主题后会压过正确的值（订阅按钮、选中标签的文字看不见），这里限定它只在原主题下生效
+     */
+    scopeLoadedThemeOverrides() {
+      const scoped = State.theme.pageLoadedDark ? ':root:root[dark]' : ':root:root:not([dark])';
+      for (const sheet of document.styleSheets) {
+        if (!sheet.href?.startsWith(`${location.origin}/`)) continue;
+        try {
+          for (const rule of sheet.cssRules) {
+            if (rule.selectorText === ':root:root') rule.selectorText = scoped;
+          }
+        } catch {
+          // 样式表尚未加载完或不可读
+        }
+      }
+    },
+
+    /**
+     * 顶栏和搜索框不监听主题通知，只在顶栏的 dark 属性变化时重算配色
+     */
+    syncMasthead(dark) {
+      const masthead = document.querySelector('ytd-masthead');
+      if (!masthead) return;
+
+      // 以深色打开的页面会留下一次性的"强制深色"标记，不清掉的话下次站内跳转时顶栏会变回深色
+      masthead.isDarkThemeForced = false;
+      masthead.pageDarkTheme = dark;
+      // 值相同时不会触发重算，先拨到相反的值
+      if (masthead.dark === dark) masthead.dark = !dark;
+      masthead.dark = dark;
     },
 
     /**
@@ -3333,7 +3434,7 @@
       if (!Constants.THEME_MODES.some(item => item.mode === mode)) return;
 
       const previousMode = State.theme.currentMode || Storage.loadThemeMode() || Utils.getThemeModeFromCookie() || Utils.inferThemeMode();
-      const expectedDarkAttr = mode === 'dark' || (mode === 'auto' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+      const expectedDarkAttr = Utils.isDarkForMode(mode);
 
       if (previousMode === mode && document.documentElement.hasAttribute('dark') === expectedDarkAttr) {
         State.theme.currentMode = mode;
@@ -3349,7 +3450,7 @@
       try {
         this.updateSwitcherUI();
 
-        if (!this.dispatchSignal(mode)) {
+        if (!this.switchInPlace(mode) && !this.dispatchSignal(mode)) {
           State.theme.currentMode = previousMode;
           Storage.saveThemeMode(previousMode);
           this.showStatus(`Theme switch failed: unable to dispatch ${mode}.`);
