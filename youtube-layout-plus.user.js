@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Layout Plus
 // @namespace    https://qazwsx123.uk/
-// @version      0.17.0
+// @version      0.18.0
 // @description  Home: collapse guide, fixed hero layout for the first 5 videos, then 4/5 col grid below, hide Shorts. Flat chip bar. Watch: hide recommendations sidebar and center the player/content, while preserving live chat on streams/replays and engagement panels. Adds topbar theme and home grid switchers.
 // @author       Codex
 // @match        https://www.youtube.com/*
@@ -19,7 +19,7 @@
   const Constants = {
     // ID 常量
     STYLE_ID: 'tm-youtube-layout-plus-style',
-    STYLE_VERSION: '0.17.0',
+    STYLE_VERSION: '0.18.0',
     THEME_SWITCHER_ID: 'tm-youtube-layout-plus-theme-switcher',
     HOME_GRID_SWITCHER_ID: 'tm-youtube-layout-plus-home-grid-switcher',
     THEME_STATUS_ID: 'tm-youtube-layout-plus-theme-status',
@@ -95,6 +95,8 @@
       // 换视频时标题、简介最多藏多久：正常由“数据已更新”的通知结束，这两个只是兜底
       INFO_HOLD_MAX_MS: 3000,
       INFO_HOLD_AFTER_FINISH_MS: 600,
+      // 侧栏按网址判断要不要留给播放队列，最多等多久；同样正常由“数据已更新”的通知结束
+      WATCH_DATA_WAIT_MAX_MS: 6000,
     },
 
     // 首页里这些区域的内容变化与布局无关
@@ -138,6 +140,7 @@
       switcherWait: null,
       resize: null,
       infoHold: null,
+      watchData: null,
       watchRechecks: [],
       themeStatusHide: null,
       guideCollapse: null,
@@ -160,6 +163,8 @@
       homeGuideUserExpanded: false,
       lastAutoCollapsedWatchChatKey: '',
       watchChatSeenKey: '',
+      // 数据已经到齐的播放页（视频 + 播放列表）
+      watchDataKey: '',
       // 当前视频的方向（来自视频资料），同一个视频只判断一次
       mainVideo: { id: '', isVertical: false },
     },
@@ -456,6 +461,22 @@
     },
 
     /**
+     * 侧栏要不要留给播放队列。数据到齐之前，面板还是上一个页面的样子，先看网址里有没有播放列表，
+     * 一打开就排在最终位置；到齐后以面板为准（有的合辑没有队列可显示）
+     */
+    hasPlaylistPanel(watchFlexy) {
+      if (State.layout.watchDataKey !== this.getWatchDataKey()) {
+        return new URLSearchParams(location.search).has('list');
+      }
+      return !!watchFlexy?.querySelector('ytd-playlist-panel-renderer#playlist:not([hidden])');
+    },
+
+    getWatchDataKey() {
+      const params = new URLSearchParams(location.search);
+      return `${params.get('v')}|${params.get('list') || ''}`;
+    },
+
+    /**
      * 检查剧院模式
      */
     isTheaterModeActive(watchFlexy) {
@@ -555,6 +576,8 @@
     generateCSS() {
       const { Classes, Layout } = Constants;
       const { HOME_MAX_LAYOUT_WIDTH, MAX_LAYOUT_WIDTH, HOME_SIDE_CARDS_STACK_MEDIA, HOME_SIDE_CARD_THUMB_DEFAULT } = Layout;
+      // 正文颜色需要随主题纠正的页面
+      const THEMED_TEXT_PAGES = ':is(ytd-watch-flexy, ytd-browse[page-subtype="channels"])';
 
       return `
         /* 首页变量 */
@@ -596,30 +619,32 @@
         }
 
         /* 频道页的横幅底色、@账号名和认证图标，YouTube 用页面打开时那个主题的颜色直接写进行内样式，
-           原地切换主题后再进频道页不会更新（深色下横幅变成一大片白，文字看不清），这里换成当前主题的颜色 */
-        html[${Constants.LOADED_THEME_ATTR}="light"][dark] .ytLightContainerShapeCone[style*="rgb(255, 255, 255) 90%"],
-        html[${Constants.LOADED_THEME_ATTR}="dark"]:not([dark]) .ytLightContainerShapeCone[style*="rgb(15, 15, 15) 90%"] {
+           原地切换主题后再进频道页不会更新（深色下横幅变成一大片白，文字看不清），这里换成当前主题的颜色。
+           每组最后一个颜色来自它正在小范围试用的新配色 */
+        html[${Constants.LOADED_THEME_ATTR}="light"][dark] .ytLightContainerShapeCone,
+        html[${Constants.LOADED_THEME_ATTR}="dark"]:not([dark]) .ytLightContainerShapeCone {
           background: var(--yt-sys-color-baseline--base-background) !important;
         }
 
-        html[${Constants.LOADED_THEME_ATTR}="light"][dark] [class*="ytContentMetadataViewModel"][style*="color: rgb(15, 15, 15)"],
-        html[${Constants.LOADED_THEME_ATTR}="dark"]:not([dark]) [class*="ytContentMetadataViewModel"][style*="color: rgb(241, 241, 241)"] {
+        html[${Constants.LOADED_THEME_ATTR}="light"][dark] [class*="ytContentMetadataViewModel"]:is([style*="color: rgb(15, 15, 15)"], [style*="color: rgb(20, 20, 22)"]),
+        html[${Constants.LOADED_THEME_ATTR}="dark"]:not([dark]) [class*="ytContentMetadataViewModel"]:is([style*="color: rgb(241, 241, 241)"], [style*="color: rgb(238, 238, 240)"]) {
           color: var(--yt-sys-color-baseline--text-primary) !important;
         }
 
-        /* 播放页同理：简介的正文、链接、@频道的底色，以及简介下方列表的文字和图标 */
-        html[${Constants.LOADED_THEME_ATTR}="light"][dark] ytd-watch-flexy .ytAttributedStringLinkInheritColor[style*="color: rgb(19, 19, 19)"],
-        html[${Constants.LOADED_THEME_ATTR}="dark"]:not([dark]) ytd-watch-flexy .ytAttributedStringLinkInheritColor[style*="color: rgb(255, 255, 255)"] {
+        /* 视频简介、频道页头同理：正文、链接、@频道的底色，以及简介下方列表的文字和图标。
+           播放列表页的页头始终是深色卡片配白字，不能算进来 */
+        html[${Constants.LOADED_THEME_ATTR}="light"][dark] ${THEMED_TEXT_PAGES} .ytAttributedStringLinkInheritColor:is([style*="color: rgb(19, 19, 19)"], [style*="color: rgb(20, 20, 22)"]),
+        html[${Constants.LOADED_THEME_ATTR}="dark"]:not([dark]) ${THEMED_TEXT_PAGES} .ytAttributedStringLinkInheritColor:is([style*="color: rgb(255, 255, 255)"], [style*="color: rgb(238, 238, 240)"]) {
           color: var(--yt-sys-color-baseline--text-primary) !important;
         }
 
-        html[${Constants.LOADED_THEME_ATTR}="light"][dark] ytd-watch-flexy .ytAttributedStringLinkInheritColor[style*="color: rgb(6, 95, 212)"],
-        html[${Constants.LOADED_THEME_ATTR}="dark"]:not([dark]) ytd-watch-flexy .ytAttributedStringLinkInheritColor[style*="color: rgb(62, 166, 255)"] {
+        html[${Constants.LOADED_THEME_ATTR}="light"][dark] ${THEMED_TEXT_PAGES} .ytAttributedStringLinkInheritColor:is([style*="color: rgb(6, 95, 212)"], [style*="color: rgb(59, 63, 255)"]),
+        html[${Constants.LOADED_THEME_ATTR}="dark"]:not([dark]) ${THEMED_TEXT_PAGES} .ytAttributedStringLinkInheritColor[style*="color: rgb(62, 166, 255)"] {
           color: var(--yt-sys-color-baseline--call-to-action) !important;
         }
 
-        html[${Constants.LOADED_THEME_ATTR}="light"][dark] ytd-watch-flexy .ytAttributedStringHost span[style*="background-color: rgba(0, 0, 0, 0.05)"],
-        html[${Constants.LOADED_THEME_ATTR}="dark"]:not([dark]) ytd-watch-flexy .ytAttributedStringHost span[style*="background-color: rgba(255, 255, 255, 0.1)"] {
+        html[${Constants.LOADED_THEME_ATTR}="light"][dark] ${THEMED_TEXT_PAGES} .ytAttributedStringHost span:is([style*="background-color: rgba(0, 0, 0, 0.05)"], [style*="background-color: rgba(29, 29, 32, 0.05)"]),
+        html[${Constants.LOADED_THEME_ATTR}="dark"]:not([dark]) ${THEMED_TEXT_PAGES} .ytAttributedStringHost span[style*="background-color: rgba(255, 255, 255, 0.1)"] {
           background-color: var(--yt-sys-color-baseline--additive-background) !important;
         }
 
@@ -2238,6 +2263,11 @@
           max-width: 100% !important;
         }
 
+        /* 真正滚动的是 html。加载途中 YouTube 会让 body 也带上滚动条，占掉 15px，画面会左右晃一下 */
+        html.tm-youtube-layout-plus-watch body {
+          scrollbar-width: none !important;
+        }
+
         /* 横向溢出只在最外层（html/body、ytd-app、ytd-watch-flexy）裁掉，用 clip 而不是 hidden，
            避免浏览器把 overflow-y 算成 auto 而多出内部滚动条。
            #columns / #primary / #primary-inner 不能裁切：氛围模式的光晕画在播放器后面并向四周扩散，
@@ -2273,15 +2303,11 @@
           max-width: none !important;
         }
 
-        /* 隐藏推荐侧边栏 */
+        /* 隐藏推荐视频；播放列表的队列也在侧栏里，不能一起藏 */
         html:is(.tm-youtube-layout-plus-watch-plain, .tm-youtube-layout-plus-watch-chat)
           ytd-watch-flexy #related,
         html:is(.tm-youtube-layout-plus-watch-plain, .tm-youtube-layout-plus-watch-chat)
           ytd-watch-next-secondary-results-renderer,
-        html:is(.tm-youtube-layout-plus-watch-plain, .tm-youtube-layout-plus-watch-chat)
-          ytd-playlist-panel-renderer,
-        html:is(.tm-youtube-layout-plus-watch-plain, .tm-youtube-layout-plus-watch-chat)
-          yt-playlist-panel-renderer,
         html:is(.tm-youtube-layout-plus-watch-plain, .tm-youtube-layout-plus-watch-chat)
           ytd-radio-renderer,
         html:is(.tm-youtube-layout-plus-watch-plain, .tm-youtube-layout-plus-watch-chat)
@@ -2423,6 +2449,15 @@
 
         html.tm-youtube-layout-plus-watch #watch-page-skeleton:not(.theater) #info-container {
           width: 100% !important;
+        }
+
+        /* 打开播放列表时右侧留给队列，宽度与 YouTube 的侧栏一致（窗口不足 1000px 时它改为单栏） */
+        @media (min-width: 1000px) {
+          html.tm-youtube-layout-plus-watch.${Classes.WATCH_PANEL_OPEN} :is(#player.skeleton, #watch-page-skeleton):not(.theater) {
+            width: calc(100% - 48px - max(320px, 27.5% - 4px)) !important;
+            margin-left: 16px !important;
+            margin-right: auto !important;
+          }
         }
 
         html.tm-youtube-layout-plus-watch #watch-page-skeleton #related {
@@ -3001,14 +3036,14 @@
       // 直播间刚打开时聊天可能先展开、随后才被收起，收起之前不让它撑出侧栏
       const chatSettled = State.layout.lastAutoCollapsedWatchChatKey === DOM.getWatchPageKey();
       const chatOpen = hasChat && chatSettled && DOM.isWatchChatExpanded(chatFrame);
-      const panelOpen = DOM.hasOpenEngagementPanel(watchFlexy);
+      const sidebarOpen = DOM.hasOpenEngagementPanel(watchFlexy) || DOM.hasPlaylistPanel(watchFlexy);
 
       HomeLayout.setLayoutClasses([
         'tm-youtube-layout-plus-watch',
         hasChat ? 'tm-youtube-layout-plus-watch-chat' : 'tm-youtube-layout-plus-watch-plain',
       ]);
       const rootClasses = document.documentElement.classList;
-      rootClasses.toggle(Classes.WATCH_PANEL_OPEN, panelOpen);
+      rootClasses.toggle(Classes.WATCH_PANEL_OPEN, sidebarOpen);
       rootClasses.toggle(Classes.WATCH_THEATER, DOM.isTheaterModeActive(watchFlexy));
       rootClasses.toggle(Classes.WATCH_CHAT_OPEN, chatOpen);
       rootClasses.toggle(Classes.WATCH_CHAT_COLLAPSED, hasChat && !chatOpen);
@@ -3017,7 +3052,7 @@
       if (!watchFlexy) return;
 
       this.attachObservers(watchFlexy);
-      const sizingKey = `${chatOpen}:${panelOpen}:${isVertical}`;
+      const sizingKey = `${chatOpen}:${sidebarOpen}:${isVertical}`;
       if (State.layout.lastPlayerSizingKey !== sizingKey) {
         State.layout.lastPlayerSizingKey = sizingKey;
         this.nudgePlayerResize();
@@ -3099,7 +3134,7 @@
     },
 
     /**
-     * 监听剧院模式、互动面板和聊天的开合，不需要定时检查。多数体现在元素属性上；
+     * 监听剧院模式、互动面板、播放队列和聊天的开合，不需要定时检查。多数体现在元素属性上；
      * 也有点击后才插入、关闭时直接移除的面板，所以还要监听面板和聊天容器里节点的增减
      */
     attachObservers(watchFlexy) {
@@ -3118,6 +3153,7 @@
           || target === watchFlexy
           || target.localName === 'ytd-engagement-panel-section-list-renderer'
           || target.localName === 'ytd-live-chat-frame'
+          || target.localName === 'ytd-playlist-panel-renderer'
         ));
         if (relevant && DOM.isWatchPage()) this.apply();
       });
@@ -3291,15 +3327,14 @@
     },
 
     /**
-     * 首页和播放页原地切换主题：保存选择仍交给 YouTube，只是不让它重开页面，
-     * 因此推荐列表不变、视频不中断。
+     * 原地切换主题：保存选择仍交给 YouTube，只是不让它重开页面，
+     * 因此页面内容和滚动位置不变、视频不中断。
      * 返回 false 表示当前页面不适用，由调用方改走官方切换（会重开页面）
      */
     switchInPlace(mode) {
       const app = DOM.getApp();
       if (
-        !(DOM.isHomePage() || DOM.isWatchPage())
-        || typeof app?.unregisterActionMap !== 'function'
+        typeof app?.unregisterActionMap !== 'function'
         || typeof app.registerActionMap !== 'function'
         || typeof app.onDarkModeToggledAction !== 'function'
       ) return false;
@@ -3338,7 +3373,8 @@
 
       this.syncMasthead(dark);
       if (dark !== wasDark) {
-        this.resetCachedChannelHeader();
+        this.refreshChannelHeaders();
+        this.refreshSearchChapters();
         this.refreshWatchPage(dark);
       }
       return true;
@@ -3356,6 +3392,22 @@
           refresh.call(this, watchFlexy, dark);
         } catch (error) {
           console.debug('YouTube Layout Plus watch theme refresh failed:', error);
+        }
+      }
+    },
+
+    /**
+     * 搜索结果里的“章节”按封面取色，只在填入数据时按当时的主题算一次，让它重算；展开状态保持不变
+     */
+    refreshSearchChapters() {
+      for (const chapters of document.querySelectorAll('ytd-expandable-metadata-renderer')) {
+        if (!chapters.data?.colorData || typeof chapters.dataChanged !== 'function') continue;
+        try {
+          const { isExpanded } = chapters;
+          chapters.dataChanged();
+          chapters.isExpanded = isExpanded;
+        } catch (error) {
+          console.debug('YouTube Layout Plus chapters refresh failed:', error);
         }
       }
     },
@@ -3414,18 +3466,23 @@
     },
 
     /**
-     * 切换前打开过频道页的话，YouTube 会留着页头给下一个频道用，横幅和链接仍是旧主题的颜色。
-     * 去掉它的页头数据，下次进入时 YouTube 填回完整数据并重建页头，频道配色随之更新；
+     * 频道页头（横幅底色、链接）的配色在画出来时就定了。
+     * 正在看的频道：把页头原地摘下再放回，YouTube 会按新主题重画，滚动位置和下面的内容不受影响。
+     * 留在后台的频道页：YouTube 会拿旧页头给下一个频道用，去掉它的页头数据，下次进入时填回完整数据并重建；
      * 重建后仍写死的底色和文字颜色由样式表里的规则纠正
      */
-    resetCachedChannelHeader() {
+    refreshChannelHeaders() {
       for (const page of document.querySelectorAll('ytd-page-manager > ytd-browse[page-subtype="channels"]')) {
-        if (!page.data?.header) continue;
         try {
-          // 换成新对象，不改动 YouTube 自己缓存的那一份
-          page.data = { ...page.data, header: undefined };
+          if (!page.hidden) {
+            const header = page.querySelector('yt-page-header-renderer');
+            header?.parentNode.insertBefore(header, header.nextSibling);
+          } else if (page.data?.header) {
+            // 换成新对象，不改动 YouTube 自己缓存的那一份
+            page.data = { ...page.data, header: undefined };
+          }
         } catch (error) {
-          console.debug('YouTube Layout Plus header reset failed:', error);
+          console.debug('YouTube Layout Plus channel header refresh failed:', error);
         }
       }
     },
@@ -3914,6 +3971,7 @@
     onNavigateStart(event) {
       State.navigation.dataUpdated = false;
       State.navigation.finished = false;
+      clearTimeout(State.timers.watchData);
       if (DOM.isWatchPage() && event.detail?.pageType === 'watch') WatchLayout.holdInfo();
     },
 
@@ -3933,6 +3991,7 @@
     onPageDataUpdated() {
       State.navigation.dataUpdated = true;
       if (!DOM.isWatchPage()) return;
+      this.markWatchDataReady();
       Scheduler.flush();
       WatchLayout.scheduleRechecks();
       if (document.documentElement.classList.contains(Constants.Classes.ROUTE_TRANSITION)) {
@@ -3940,8 +3999,32 @@
       }
     },
 
+    /**
+     * 当前播放页的数据已到齐，侧栏从此以播放队列面板为准
+     */
+    markWatchDataReady() {
+      clearTimeout(State.timers.watchData);
+      State.layout.watchDataKey = DOM.getWatchDataKey();
+    },
+
+    /**
+     * “跳转完成”通常早于“数据到齐”，这时面板可能还是上一个视频的，等数据通知。
+     * 网络慢时两者可能相隔一秒以上，所以兜底时间要留得比较长
+     */
+    waitForWatchData() {
+      clearTimeout(State.timers.watchData);
+      if (!DOM.isWatchPage()) return;
+      State.timers.watchData = setTimeout(() => {
+        if (!DOM.isWatchPage()) return;
+        this.markWatchDataReady();
+        Scheduler.flush();
+      }, Constants.Timing.WATCH_DATA_WAIT_MAX_MS);
+    },
+
     onNavigateFinish() {
       State.navigation.finished = true;
+      if (State.navigation.dataUpdated) this.markWatchDataReady();
+      else this.waitForWatchData();
       ThemeManager.captureLoadedTheme();
       if (this.isPageSwapPending()) {
         // 内容已有缓存时，“跳转完成”会早于换页，等 onPageShown 处理；这里只留兜底
