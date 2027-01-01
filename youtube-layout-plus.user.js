@@ -1,11 +1,12 @@
 // ==UserScript==
 // @name         YouTube Layout Plus
 // @namespace    https://qazwsx123.uk/
-// @version      0.14.1
+// @version      0.15.0
 // @description  Home: collapse guide, fixed hero layout for the first 5 videos, then 4/5 col grid below, hide Shorts. Flat chip bar. Watch: hide recommendations sidebar and center the player/content, while preserving live chat on streams/replays and engagement panels. Adds topbar theme and home grid switchers.
 // @author       Codex
 // @match        https://www.youtube.com/*
-// @run-at       document-idle
+// @run-at       document-start
+// @noframes
 // @grant        none
 // ==/UserScript==
 
@@ -18,7 +19,7 @@
   const Constants = {
     // ID 常量
     STYLE_ID: 'tm-youtube-layout-plus-style',
-    STYLE_VERSION: '0.14.1',
+    STYLE_VERSION: '0.15.0',
     THEME_SWITCHER_ID: 'tm-youtube-layout-plus-theme-switcher',
     HOME_GRID_SWITCHER_ID: 'tm-youtube-layout-plus-home-grid-switcher',
     THEME_STATUS_ID: 'tm-youtube-layout-plus-theme-status',
@@ -36,6 +37,7 @@
       HERO_SLOT: 'tm-youtube-layout-plus-hero-slot',
       HERO_MAIN: 'tm-youtube-layout-plus-hero-main',
       HERO_SIDE: 'tm-youtube-layout-plus-hero-side',
+      HERO_PENDING: 'tm-youtube-layout-plus-hero-pending',
       REVEAL_PENDING: 'tm-youtube-layout-plus-reveal-pending',
       REVEAL_IN: 'tm-youtube-layout-plus-reveal-in',
       WATCH_CHAT_OPEN: 'tm-youtube-layout-plus-watch-chat-open',
@@ -50,7 +52,6 @@
     },
 
     // 属性名
-    WATCH_READY_ATTR: 'data-tm-watch-ready',
     LOADED_THEME_ATTR: 'data-tm-loaded-theme',
 
     // 存储键
@@ -89,18 +90,29 @@
       OBSERVER_APPLY_DEBOUNCE_MS: 150,
       HERO_PARTIAL_GRACE_MS: 1500,
       ROUTE_POLL_INTERVAL_MS: 3000,
-      WATCH_BOOTSTRAP_DELAYS: [0, 80, 200, 500, 1200],
+      PAGE_SWAP_MAX_MS: 500,
+      SWITCHER_WAIT_MAX_MS: 20000,
+      WATCH_RECHECK_DELAYS: [400, 1200, 3000],
+      // 换视频时标题、简介最多藏多久：正常由“数据已更新”的通知结束，这两个只是兜底
+      INFO_HOLD_MAX_MS: 3000,
+      INFO_HOLD_AFTER_FINISH_MS: 600,
     },
+
+    // 首页里这些区域的内容变化与布局无关
+    HOME_IGNORED_MUTATIONS: [
+      '#movie_player', '.html5-video-player', 'ytd-video-preview', 'ytd-miniplayer', 'ytd-watch-flexy',
+      'ytd-popup-container', 'tp-yt-iron-dropdown',
+      '#tm-youtube-layout-plus-theme-switcher', '#tm-youtube-layout-plus-home-grid-switcher',
+    ].join(', '),
 
     // 标准封面文件名（不带 _custom_N、_live 等后缀）
     STANDARD_THUMB_PATTERN: /\/(?:maxresdefault|hq720|sddefault|hqdefault|mqdefault|default|0)\.(?:jpg|webp)(?:[?#]|$)/,
 
-    // Cookie 位掩码
     REVEAL_ANIMATION_NAME: 'tm-youtube-layout-plus-reveal',
     REVEAL_STAGGER_MS: 40,
     REVEAL_STAGGER_MAX_STEPS: 6,
 
-    PREF_F6_PREF_BIT: 0x80,
+    // Cookie 位掩码
     PREF_F6_DARK_BIT: 0x400,
     PREF_F6_LIGHT_BIT: 0x80000,
   };
@@ -109,21 +121,29 @@
   // 模块2: 状态管理
   // ============================================================================
   const State = {
-    // URL 状态
-    currentUrl: location.href,
+    // 屏幕上当前显示的页面（home / watch / other）和它的网址。站内跳转时网址会先变、画面后换，
+    // 布局以画面为准，所以单独记录，由 Router 更新
+    page: null,
+    currentUrl: '',
 
-    // 动画帧
+    // 本次站内跳转里，YouTube 已经发过哪些通知
+    navigation: {
+      dataUpdated: false,
+      finished: false,
+    },
+
+    // 排队中的布局（动画帧）
     applyFrame: 0,
-    resizeFrame: 0,
 
     // 定时器
     timers: {
       applyDelay: null,
       route: null,
+      pageSwap: null,
+      switcherWait: null,
       resize: null,
-      routeTransition: null,
-      watchBootstrap: null,
-      watchChatState: null,
+      infoHold: null,
+      watchRechecks: [],
       themeStatusHide: null,
       guideCollapse: null,
       playerNudge: null,
@@ -133,20 +153,18 @@
     // 观察者
     observers: {
       body: null,
-      watchFlexyAttr: null,
-      watchFlexyObservedElement: null,
+      watch: null,
+      watchFlexyElement: null,
+      watchContainers: [],
     },
 
     // 布局状态
     layout: {
-      lastWatchChatExpanded: null,
-      lastEngagementPanelOpen: null,
-      lastTheaterMode: null,
-      lastPlayerSyncKey: '',
+      lastPlayerSizingKey: '',
       lastAutoCollapsedHomeUrl: '',
       homeGuideUserExpanded: false,
       lastAutoCollapsedWatchChatKey: '',
-      watchBootstrapStep: 0,
+      watchChatSeenKey: '',
     },
 
     // 主题状态
@@ -167,9 +185,13 @@
       lastRenderedColumns: null,
     },
 
-    // Hero 区：不足 5 张卡片这一状态的起始时间（0 表示没有处于该状态）
+    // Hero 区
     hero: {
+      // 占位的卡片，凑满时为 5 张
+      slots: [],
+      // 不足 5 张卡片这一状态的起始时间（0 表示没有处于该状态）
       partialSince: 0,
+      fitFrame: 0,
     },
 
     // 滚动入场动效
@@ -178,9 +200,6 @@
       seen: new WeakSet(),
       primed: false,
     },
-
-    // 缓存
-    elementDataCache: new WeakMap(),
   };
 
   // ============================================================================
@@ -195,25 +214,30 @@
     },
 
     /**
-     * 防抖函数
+     * 等 <html> 出现后执行（已有则立即执行）
      */
-    debounce(fn, ms) {
-      let timer = null;
-      return function (...args) {
-        clearTimeout(timer);
-        timer = setTimeout(() => fn.apply(this, args), ms);
-      };
+    whenRootReady(callback) {
+      this.whenChildReady(document, () => document.documentElement, callback);
     },
 
     /**
-     * 检查元素是否可见
+     * 等 <body> 出现后执行（已有则立即执行）
      */
-    isVisible(element) {
-      if (!element || element.hidden) return false;
-      const style = window.getComputedStyle(element);
-      if (style.display === 'none' || style.visibility === 'hidden') return false;
-      const rect = element.getBoundingClientRect();
-      return rect.width > 0 && rect.height > 0;
+    whenBodyReady(callback) {
+      this.whenChildReady(document.documentElement, () => document.body, callback);
+    },
+
+    whenChildReady(parent, getChild, callback) {
+      if (getChild()) {
+        callback();
+        return;
+      }
+      const observer = new MutationObserver(() => {
+        if (!getChild()) return;
+        observer.disconnect();
+        callback();
+      });
+      observer.observe(parent, { childList: true });
     },
 
     /**
@@ -360,24 +384,22 @@
   // ============================================================================
   const DOM = {
     /**
-     * 页面类型判断
+     * 页面类型判断（以屏幕上显示的页面为准，见 State.page）
      */
     isHomePage() {
-      return location.pathname === '/';
+      return State.page === 'home';
     },
 
     isWatchPage() {
-      return location.pathname === '/watch';
+      return State.page === 'watch';
     },
 
     /**
      * 获取观看页面键
      */
     getWatchPageKey() {
-      if (!this.isWatchPage()) return location.pathname;
-      const params = new URLSearchParams(location.search);
-      const videoId = params.get('v');
-      return videoId ? `/watch?v=${videoId}` : location.pathname;
+      const videoId = new URLSearchParams(location.search).get('v');
+      return videoId ? `${location.pathname}?v=${videoId}` : location.pathname;
     },
 
     /**
@@ -404,70 +426,35 @@
     },
 
     /**
-     * 获取观看预告文本
+     * 提示卡片是否为“实时聊天重播”（正在直播的提示不算）
      */
-    getWatchTeaserText() {
-      const teaser = document.querySelector('ytd-watch-metadata #teaser-carousel');
-      return (teaser?.innerText || teaser?.textContent || '').trim();
+    hasReplayWatchPrompt(teaserCarousel) {
+      const text = teaserCarousel.textContent.replace(/\s+/g, ' ');
+      if (/join the conversation to interact with the creator and others watching this live stream/i.test(text)) return false;
+      return /live chat replay/i.test(text)
+        || /see what others said about this video while it was live/i.test(text);
     },
 
     /**
-     * 检查直播/回放提示
+     * 直播或回放的聊天框；没有聊天时返回 null
      */
-    hasLiveWatchPrompt(teaserText) {
-      return /join the conversation to interact with the creator and others watching this live stream/i.test(teaserText)
-        || (/watching now/i.test(document.body.innerText) && /started streaming/i.test(document.body.innerText));
-    },
-
-    hasReplayWatchPrompt(teaserText) {
-      return /live chat replay/i.test(teaserText)
-        || /see what others said about this video while it was live/i.test(teaserText);
+    getWatchChatFrame(watchFlexy) {
+      const chatFrame = watchFlexy?.querySelector('ytd-live-chat-frame');
+      return chatFrame && !chatFrame.hasAttribute('hidden') ? chatFrame : null;
     },
 
     /**
-     * 检查侧边聊天
+     * 聊天是否展开。不看它是否可见：收起时侧栏整个隐藏，展开的瞬间它仍是不可见的
      */
-    hasWatchSidebarChat(watchFlexy) {
-      if (!watchFlexy) return false;
-
-      if (
-        watchFlexy.hasAttribute('is-live') ||
-        watchFlexy.hasAttribute('is-live-content') ||
-        watchFlexy.hasAttribute('live-chat-collapsed')
-      ) {
-        return true;
-      }
-
-      const liveBadge = watchFlexy.querySelector(
-        'ytd-badge-supported-renderer[system-icons][icon="LIVE"], ' +
-        'ytd-thumbnail-overlay-time-status-renderer[overlay-style="LIVE"], ' +
-        'yt-icon[icon="yt-icons:live"]'
-      );
-      if (liveBadge && Utils.isVisible(liveBadge)) return true;
-
-      const teaserText = this.getWatchTeaserText();
-      if (this.hasLiveWatchPrompt(teaserText)) return true;
-
-      const chatFrame = watchFlexy.querySelector(
-        'ytd-live-chat-frame#chat, #chat ytd-live-chat-frame, #chat-container ytd-live-chat-frame'
-      );
-      const chatHost = chatFrame?.closest('#chat') || watchFlexy.querySelector('#chat, #chat-container');
-      const hasStampedChat = watchFlexy.hasAttribute('should-stamp-chat') || !!chatFrame || !!chatHost;
-
-      if (this.hasReplayWatchPrompt(teaserText) && hasStampedChat) return true;
-      if (!chatFrame || chatFrame.hasAttribute('hidden')) return false;
-      if (chatFrame.hasAttribute('collapsed')) return hasStampedChat;
-
-      return Utils.isVisible(chatFrame) || Utils.isVisible(chatHost);
+    isWatchChatExpanded(chatFrame) {
+      return !chatFrame.hasAttribute('collapsed');
     },
 
     /**
      * 检查互动面板
      */
     hasOpenEngagementPanel(watchFlexy) {
-      const host = watchFlexy || this.getWatchFlexy();
-      if (!host) return false;
-      return !!host.querySelector(
+      return !!watchFlexy?.querySelector(
         'ytd-engagement-panel-section-list-renderer[visibility="ENGAGEMENT_PANEL_VISIBILITY_EXPANDED"]'
       );
     },
@@ -476,9 +463,7 @@
      * 检查剧院模式
      */
     isTheaterModeActive(watchFlexy) {
-      if (!this.isWatchPage()) return false;
-      const flexy = watchFlexy || this.getWatchFlexy();
-      return !!(flexy && flexy.hasAttribute('theater'));
+      return !!watchFlexy?.hasAttribute('theater');
     },
 
     /**
@@ -527,15 +512,6 @@
     },
 
     /**
-     * 查找打开面板按钮
-     */
-    findOpenPanelButton() {
-      return Array.from(document.querySelectorAll('button, yt-button-shape button, tp-yt-paper-button')).find(
-        button => /open panel/i.test((button.innerText || button.textContent || '').trim())
-      ) || null;
-    },
-
-    /**
      * 安全获取 iframe 文档
      */
     safeGetIframeDocument(frame) {
@@ -551,21 +527,30 @@
   // 模块6: 样式管理
   // ============================================================================
   const StyleManager = {
+    sheet: null,
+
     /**
-     * 确保样式存在
+     * 确保样式存在。用“构造样式表”挂到文档上：<head> 还没出现时也能生效，
+     * 并且始终排在 YouTube 自己的样式之后，不受它加载先后的影响
      */
     ensure() {
-      let style = document.getElementById(Constants.STYLE_ID);
-      if (style?.dataset.version === Constants.STYLE_VERSION) return;
+      if (this.sheet ? document.adoptedStyleSheets.includes(this.sheet) : document.getElementById(Constants.STYLE_ID)) return;
 
-      if (!style) {
-        style = document.createElement('style');
+      try {
+        if (!this.sheet) {
+          const sheet = new CSSStyleSheet();
+          sheet.replaceSync(this.generateCSS());
+          this.sheet = sheet;
+        }
+        document.adoptedStyleSheets = [...document.adoptedStyleSheets, this.sheet];
+      } catch {
+        // 不支持构造样式表的旧浏览器
+        this.sheet = null;
+        const style = document.createElement('style');
         style.id = Constants.STYLE_ID;
-        document.head.appendChild(style);
+        style.textContent = this.generateCSS();
+        (document.head || document.documentElement).appendChild(style);
       }
-
-      style.dataset.version = Constants.STYLE_VERSION;
-      style.textContent = this.generateCSS();
     },
 
     /**
@@ -1091,6 +1076,13 @@
         /* Hero/侧边卡片由脚本标记（跳过广告和被隐藏的卡片），视觉顺序始终排在最前 */
         html.tm-youtube-layout-plus-home #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer.${Classes.HERO_SLOT} {
           order: -1 !important;
+        }
+
+        /* 顶部 5 张还没到齐时，先到的其它卡片（多为广告）会落进空着的小卡位置、把大视频区撑高，
+           先移出网格，到齐后再显示。不能用 display: none，那会被当成已被拦截的广告 */
+        html.tm-youtube-layout-plus-home.${Classes.HERO_PENDING} #contents.ytd-rich-grid-renderer > ytd-rich-item-renderer:not(.${Classes.HERO_SLOT}) {
+          position: absolute !important;
+          visibility: hidden !important;
         }
 
         /* 首页 Hero 布局 */
@@ -2114,10 +2106,9 @@
         }
 
         /* 观看页面变量 */
-        html.tm-youtube-layout-plus-watch,
-        html.${Classes.ROUTE_TRANSITION} {
+        html.tm-youtube-layout-plus-watch {
           --tm-watch-edge-gutter: clamp(16px, 2.4vw, 40px);
-          --tm-watch-content-width: min(${MAX_LAYOUT_WIDTH}px, calc(100vw - var(--tm-watch-edge-gutter) - var(--tm-watch-edge-gutter)));
+          --tm-watch-content-width: clamp(320px, calc(100vw - var(--tm-watch-edge-gutter) - var(--tm-watch-edge-gutter)), ${MAX_LAYOUT_WIDTH}px);
           --tm-watch-vertical-content-width: min(760px, var(--tm-watch-content-width));
           --tm-watch-vertical-player-width: min(460px, var(--tm-watch-content-width));
         }
@@ -2140,6 +2131,11 @@
           overflow-y: visible !important;
           overscroll-behavior-x: none !important;
           max-width: 100% !important;
+        }
+
+        /* 标题、评论还没加载时页面不足一屏，滚动条会先消失再出现，带着画面左右移动几像素 */
+        html.tm-youtube-layout-plus-watch ytd-watch-flexy:not([fullscreen]) {
+          min-height: 100vh !important;
         }
 
         html.tm-youtube-layout-plus-watch ytd-watch-flexy #columns,
@@ -2175,22 +2171,13 @@
           display: none !important;
         }
 
-        html.${Classes.ROUTE_TRANSITION} ytd-watch-flexy #related,
-        html.${Classes.ROUTE_TRANSITION} ytd-watch-next-secondary-results-renderer,
-        html.${Classes.ROUTE_TRANSITION} ytd-playlist-panel-renderer,
-        html.${Classes.ROUTE_TRANSITION} yt-playlist-panel-renderer,
-        html.${Classes.ROUTE_TRANSITION} ytd-radio-renderer,
-        html.${Classes.ROUTE_TRANSITION} ytd-compact-radio-renderer,
-        html.${Classes.ROUTE_TRANSITION} ytd-watch-flexy :is(#secondary, #secondary-inner) {
-          display: none !important;
-        }
-
-        html.${Classes.ROUTE_TRANSITION} ytd-mini-guide-renderer,
+        /* 播放页没有左侧小导航栏；从别的页面进来时 YouTube 要稍后才收掉它和给它留的边距 */
+        html.tm-youtube-layout-plus-watch ytd-mini-guide-renderer,
         html.${Classes.ROUTE_TRANSITION} tp-yt-app-drawer#guide {
           display: none !important;
         }
 
-        html.${Classes.ROUTE_TRANSITION} ytd-page-manager {
+        html.tm-youtube-layout-plus-watch ytd-page-manager {
           margin-left: 0 !important;
           width: 100% !important;
         }
@@ -2215,8 +2202,7 @@
         }
 
         html:is(.tm-youtube-layout-plus-watch-plain, .tm-youtube-layout-plus-watch-chat-collapsed):not(.${Classes.WATCH_PANEL_OPEN})
-          ytd-watch-flexy:not([fullscreen]) #primary,
-        html.${Classes.ROUTE_TRANSITION} ytd-watch-flexy:not([fullscreen]) #primary {
+          ytd-watch-flexy:not([fullscreen]) #primary {
           max-width: none !important;
           width: var(--tm-watch-content-width) !important;
           margin-left: auto !important;
@@ -2225,8 +2211,7 @@
         }
 
         html:is(.tm-youtube-layout-plus-watch-plain, .tm-youtube-layout-plus-watch-chat-collapsed):not(.${Classes.WATCH_PANEL_OPEN})
-          ytd-watch-flexy:not([fullscreen]) #columns,
-        html.${Classes.ROUTE_TRANSITION} ytd-watch-flexy:not([fullscreen]) #columns {
+          ytd-watch-flexy:not([fullscreen]) #columns {
           display: block !important;
           width: 100% !important;
           max-width: 100% !important;
@@ -2235,8 +2220,7 @@
         }
 
         html:is(.tm-youtube-layout-plus-watch-plain, .tm-youtube-layout-plus-watch-chat-collapsed):not(.${Classes.WATCH_PANEL_OPEN})
-          ytd-watch-flexy:not([fullscreen]) :is(#primary-inner, #above-the-fold, #below, ytd-watch-metadata, #comments),
-        html.${Classes.ROUTE_TRANSITION} ytd-watch-flexy:not([fullscreen]) :is(#primary-inner, #above-the-fold, #below, ytd-watch-metadata, #comments) {
+          ytd-watch-flexy:not([fullscreen]) :is(#primary-inner, #above-the-fold, #below, ytd-watch-metadata, #comments) {
           width: var(--tm-watch-content-width) !important;
           max-width: var(--tm-watch-content-width) !important;
           min-width: 0 !important;
@@ -2246,8 +2230,7 @@
         }
 
         html:is(.tm-youtube-layout-plus-watch-plain, .tm-youtube-layout-plus-watch-chat-collapsed):not(.${Classes.WATCH_PANEL_OPEN})
-          ytd-watch-flexy:not([fullscreen]) :is(#player-theater-container, #player-full-bleed-container, #player-container-outer),
-        html.${Classes.ROUTE_TRANSITION} ytd-watch-flexy:not([fullscreen]) :is(#player-theater-container, #player-full-bleed-container, #player-container-outer) {
+          ytd-watch-flexy:not([fullscreen]) :is(#player-theater-container, #player-full-bleed-container, #player-container-outer) {
           width: var(--tm-watch-content-width) !important;
           max-width: var(--tm-watch-content-width) !important;
           min-width: 0 !important;
@@ -2257,8 +2240,7 @@
         }
 
         html:is(.tm-youtube-layout-plus-watch-plain, .tm-youtube-layout-plus-watch-chat-collapsed):not(.${Classes.WATCH_PANEL_OPEN})
-          ytd-watch-flexy:not([fullscreen]) :is(#player-container-inner, #player-container, #player, #player-api, #movie_player, .html5-video-player),
-        html.${Classes.ROUTE_TRANSITION} ytd-watch-flexy:not([fullscreen]) :is(#player-container-inner, #player-container, #player, #player-api, #movie_player, .html5-video-player) {
+          ytd-watch-flexy:not([fullscreen]) :is(#player-container-inner, #player-container, #player, #player-api, #movie_player, .html5-video-player) {
           width: 100% !important;
           max-width: 100% !important;
           min-width: 0 !important;
@@ -2269,8 +2251,7 @@
 
         /* 竖屏视频布局 */
         html.${Classes.WATCH_VERTICAL}:is(.tm-youtube-layout-plus-watch-plain, .tm-youtube-layout-plus-watch-chat-collapsed):not(.${Classes.WATCH_PANEL_OPEN})
-          ytd-watch-flexy:not([fullscreen]) :is(#primary, #primary-inner, #above-the-fold, #below, ytd-watch-metadata, #comments),
-        html.${Classes.WATCH_VERTICAL}.${Classes.ROUTE_TRANSITION} ytd-watch-flexy:not([fullscreen]) :is(#primary, #primary-inner, #above-the-fold, #below, ytd-watch-metadata, #comments) {
+          ytd-watch-flexy:not([fullscreen]) :is(#primary, #primary-inner, #above-the-fold, #below, ytd-watch-metadata, #comments) {
           width: var(--tm-watch-vertical-content-width) !important;
           max-width: var(--tm-watch-vertical-content-width) !important;
           margin-left: auto !important;
@@ -2278,8 +2259,7 @@
         }
 
         html.${Classes.WATCH_VERTICAL}:is(.tm-youtube-layout-plus-watch-plain, .tm-youtube-layout-plus-watch-chat-collapsed):not(.${Classes.WATCH_PANEL_OPEN})
-          ytd-watch-flexy:not([fullscreen]) :is(#player-theater-container, #player-full-bleed-container, #player-container-outer),
-        html.${Classes.WATCH_VERTICAL}.${Classes.ROUTE_TRANSITION} ytd-watch-flexy:not([fullscreen]) :is(#player-theater-container, #player-full-bleed-container, #player-container-outer) {
+          ytd-watch-flexy:not([fullscreen]) :is(#player-theater-container, #player-full-bleed-container, #player-container-outer) {
           width: var(--tm-watch-vertical-player-width) !important;
           max-width: var(--tm-watch-vertical-player-width) !important;
           min-width: 0 !important;
@@ -2287,25 +2267,121 @@
           margin-right: auto !important;
         }
 
-        /* 路由过渡锁定 */
-        html.${Classes.ROUTE_TRANSITION} ytd-watch-flexy [data-tm-watch-transition-lock="true"] {
-          position: fixed !important;
-          top: var(--tm-watch-transition-player-top, auto) !important;
-          left: var(--tm-watch-transition-player-left, auto) !important;
-          width: var(--tm-watch-transition-player-width, var(--tm-watch-content-width)) !important;
-          height: var(--tm-watch-transition-player-height, auto) !important;
+        /* 加载时的占位画面（骨架屏）：按最终布局摆放，真正的内容出现时不会整体挪位 */
+        html.tm-youtube-layout-plus-watch #player.skeleton:not(.theater) {
+          width: var(--tm-watch-content-width) !important;
           max-width: none !important;
-          min-width: 0 !important;
-          margin: 0 !important;
-          z-index: 2 !important;
+          margin: 56px auto 0 !important;
+          padding: 12px 0 0 !important;
           box-sizing: border-box !important;
-          overflow: hidden !important;
         }
 
-        /* 隐藏未准备好的内容 */
-        html:is(.tm-youtube-layout-plus-watch-plain, .tm-youtube-layout-plus-watch-chat-collapsed):not([${Constants.WATCH_READY_ATTR}])
-          ytd-watch-flexy:not([fullscreen]) :is(#below, ytd-watch-metadata, #comments) {
-          visibility: hidden !important;
+        html.tm-youtube-layout-plus-watch #player.skeleton:not(.theater) #player-wrap {
+          width: 100% !important;
+          max-width: none !important;
+          margin: 0 !important;
+          padding: 0 !important;
+        }
+
+        html.tm-youtube-layout-plus-watch #player.skeleton:not(.theater) :is(#player-api, #player-placeholder) {
+          width: 100% !important;
+          max-width: none !important;
+          height: auto !important;
+          aspect-ratio: 16 / 9 !important;
+        }
+
+        html.tm-youtube-layout-plus-watch #watch-page-skeleton:not(.theater) {
+          width: var(--tm-watch-content-width) !important;
+          max-width: none !important;
+          /* 撑出滚动条，正文出现时不会因为多出滚动条而左移 */
+          min-height: 100vh !important;
+          padding: 0 !important;
+        }
+
+        html.tm-youtube-layout-plus-watch #watch-page-skeleton:not(.theater) #info-container {
+          width: 100% !important;
+        }
+
+        html.tm-youtube-layout-plus-watch #watch-page-skeleton #related {
+          display: none !important;
+        }
+
+        html.tm-youtube-layout-plus-home.${Classes.GUIDE_AUTO_COLLAPSED} #home-page-skeleton #guide-skeleton {
+          width: var(--tm-guide-collapsed-width) !important;
+        }
+
+        html.tm-youtube-layout-plus-home #home-page-skeleton #home-chips {
+          height: 62px !important;
+          border-color: transparent !important;
+          box-sizing: border-box !important;
+        }
+
+        html.tm-youtube-layout-plus-home #home-page-skeleton #home-container-media {
+          display: grid !important;
+          grid-template-columns: repeat(20, minmax(0, 1fr)) !important;
+          gap: 16px !important;
+          width: min(100%, var(--tm-home-layout-width)) !important;
+          max-width: var(--tm-home-layout-width) !important;
+          margin: 0 auto !important;
+          padding: 0 var(--tm-home-page-gutter) !important;
+          box-sizing: border-box !important;
+        }
+
+        html.tm-youtube-layout-plus-home #home-page-skeleton .rich-grid-media-skeleton {
+          grid-column: span var(--tm-home-grid-card-span, 4) !important;
+          width: auto !important;
+          max-width: none !important;
+          margin: 0 !important;
+        }
+
+        html.tm-youtube-layout-plus-home #home-page-skeleton .rich-thumbnail,
+        html.tm-youtube-layout-plus-home #home-page-skeleton .rich-thumbnail::before {
+          border-radius: var(--tm-radius) !important;
+        }
+
+        html.tm-youtube-layout-plus-home #home-page-skeleton .rich-grid-media-skeleton:first-child {
+          grid-column: 1 / 13 !important;
+          grid-row: 1 / span 4 !important;
+        }
+
+        html.tm-youtube-layout-plus-home #home-page-skeleton .rich-grid-media-skeleton:nth-child(-n + 5) .video-details {
+          padding-bottom: 12px !important;
+        }
+
+        html.tm-youtube-layout-plus-home #home-page-skeleton .rich-grid-media-skeleton:nth-child(n + 2):nth-child(-n + 5) {
+          grid-column: 13 / 21 !important;
+        }
+
+        html.tm-youtube-layout-plus-home #home-page-skeleton .rich-grid-media-skeleton:nth-child(n + 2):nth-child(-n + 5) .video-details {
+          flex-direction: row !important;
+          gap: 12px !important;
+          padding: 0 !important;
+        }
+
+        html.tm-youtube-layout-plus-home #home-page-skeleton .rich-grid-media-skeleton:nth-child(n + 2):nth-child(-n + 5) .rich-thumbnail {
+          flex: 0 0 38% !important;
+          width: 38% !important;
+        }
+
+        html.tm-youtube-layout-plus-home #home-page-skeleton .rich-grid-media-skeleton:nth-child(n + 2):nth-child(-n + 5) .details {
+          flex: 1 1 auto !important;
+        }
+
+        html.tm-youtube-layout-plus-home #home-page-skeleton .rich-grid-media-skeleton:nth-child(n + 2):nth-child(-n + 5) .channel-avatar {
+          display: none !important;
+        }
+
+        @media ${HOME_SIDE_CARDS_STACK_MEDIA} {
+          html.tm-youtube-layout-plus-home #home-page-skeleton .rich-grid-media-skeleton:nth-child(-n + 5) {
+            grid-column: 1 / 21 !important;
+            grid-row: auto !important;
+          }
+        }
+
+        @media (max-width: 760px) {
+          html.tm-youtube-layout-plus-home #home-page-skeleton .rich-grid-media-skeleton {
+            grid-column: 1 / 21 !important;
+          }
         }
       `;
     },
@@ -2319,16 +2395,9 @@
      * 应用首页布局
      */
     apply() {
-      const richGrid = DOM.getRichGrid();
-      if (!richGrid) {
-        this.setLayoutClasses([]);
-        if (!DOM.isHomePage()) this.setGuideAutoCollapse(false);
-        return;
-      }
-
       this.setLayoutClasses(['tm-youtube-layout-plus-home']);
       this.applyGridColumns();
-      this.applyHeroInlineLayout();
+      if (DOM.getRichGrid()) this.applyHeroInlineLayout();
 
       if (State.layout.homeGuideUserExpanded) {
         this.setGuideAutoCollapse(false);
@@ -2337,6 +2406,7 @@
       }
 
       this.setGuideAutoCollapse(true);
+      if (!DOM.getApp()) return;
 
       if (
         State.layout.lastAutoCollapsedHomeUrl !== location.href
@@ -2352,16 +2422,9 @@
      * 设置布局类名
      */
     setLayoutClasses(targetClasses) {
-      const target = new Set(targetClasses);
-      const root = document.documentElement;
-      let changed = false;
       for (const cls of Constants.Classes.LAYOUT_MODES) {
-        const shouldHave = target.has(cls);
-        const hasIt = root.classList.contains(cls);
-        if (shouldHave && !hasIt) { root.classList.add(cls); changed = true; }
-        else if (!shouldHave && hasIt) { root.classList.remove(cls); changed = true; }
+        document.documentElement.classList.toggle(cls, targetClasses.includes(cls));
       }
-      return changed;
     },
 
     /**
@@ -2378,9 +2441,11 @@
      * 应用网格列数
      */
     applyGridColumns() {
-      const columns = Storage.normalizeGridColumns(State.grid.currentColumns);
-      document.documentElement.style.setProperty('--tm-home-grid-items-per-row', String(columns));
-      document.documentElement.style.setProperty('--tm-home-grid-card-span', String(Constants.Layout.HOME_GRID_TRACK_COUNT / columns));
+      const columns = String(Storage.normalizeGridColumns(State.grid.currentColumns));
+      const rootStyle = document.documentElement.style;
+      if (rootStyle.getPropertyValue('--tm-home-grid-items-per-row') === columns) return;
+      rootStyle.setProperty('--tm-home-grid-items-per-row', columns);
+      rootStyle.setProperty('--tm-home-grid-card-span', String(Constants.Layout.HOME_GRID_TRACK_COUNT / columns));
     },
 
     /**
@@ -2442,9 +2507,11 @@
       const viewportHeight = window.innerHeight;
       const immediate = [];
 
-      for (const item of fresh) {
+      // 先一次量完再改样式；边量边改会让浏览器每张卡片都重新计算一遍
+      const rects = fresh.map(item => item.getBoundingClientRect());
+      for (const [index, item] of fresh.entries()) {
         State.reveal.seen.add(item);
-        const rect = item.getBoundingClientRect();
+        const rect = rects[index];
         if (rect.width === 0 && rect.height === 0) continue;
 
         if (rect.top < viewportHeight) {
@@ -2500,6 +2567,8 @@
       }
       const fillPending = this.isHeroFillPending(eligible.length);
       const slots = eligible.length === 5 || fillPending ? eligible : [];
+      State.hero.slots = slots;
+      document.documentElement.classList.toggle(Constants.Classes.HERO_PENDING, fillPending);
 
       for (const item of document.querySelectorAll(`#contents.ytd-rich-grid-renderer > .${HERO_SLOT}`)) {
         if (slots.includes(item)) continue;
@@ -2681,38 +2750,25 @@
      * 应用侧边卡片缩略图适配
      */
     applySideCardThumbnailFit() {
-      if (!DOM.isHomePage()) {
-        this.clearSideCardThumbnailFit();
-        return;
-      }
-
-      const items = Array.from(document.querySelectorAll(
-        `#contents.ytd-rich-grid-renderer > ytd-rich-item-renderer.${Constants.Classes.HERO_SIDE}`
-      ));
-      if (!items.length) return;
+      const items = State.hero.slots.slice(1);
+      if (!DOM.isHomePage() || !items.length) return;
 
       if (window.matchMedia(Constants.Layout.HOME_SIDE_CARDS_STACK_MEDIA).matches) {
         this.clearSideCardThumbnailFit(items);
         return;
       }
 
-      for (const item of items) {
-        const cardShell = DOM.getHomeSideCardShell(item);
-        const width = this.calculateSideCardThumbnailWidth(cardShell);
-        if (width) {
-          item.style.setProperty('--tm-side-card-thumb-width', `${width}px`);
-        }
-      }
+      const widths = items.map(item => this.calculateSideCardThumbnailWidth(DOM.getHomeSideCardShell(item)));
+      items.forEach((item, index) => {
+        if (widths[index]) item.style.setProperty('--tm-side-card-thumb-width', `${widths[index]}px`);
+      });
     },
 
     /**
      * 清除侧边卡片缩略图适配
      */
     clearSideCardThumbnailFit(items) {
-      const targetItems = items || Array.from(document.querySelectorAll(
-        '#contents.ytd-rich-grid-renderer > ytd-rich-item-renderer[style*="--tm-side-card-thumb-width"]'
-      ));
-      for (const item of targetItems) {
+      for (const item of items) {
         item.style.removeProperty('--tm-side-card-thumb-width');
       }
     },
@@ -2721,10 +2777,13 @@
      * 调度侧边卡片缩略图适配
      */
     scheduleSideCardThumbnailFit() {
-      if (!DOM.isHomePage()) return;
-      requestAnimationFrame(() => {
+      if (!DOM.isHomePage() || State.hero.fitFrame) return;
+      State.hero.fitFrame = requestAnimationFrame(() => {
         this.applySideCardThumbnailFit();
-        requestAnimationFrame(() => this.applySideCardThumbnailFit());
+        State.hero.fitFrame = requestAnimationFrame(() => {
+          State.hero.fitFrame = 0;
+          this.applySideCardThumbnailFit();
+        });
       });
     },
 
@@ -2817,129 +2876,74 @@
   // ============================================================================
   const WatchLayout = {
     /**
-     * 应用观看页面布局
+     * 按当前页面状态套用观看页布局。可反复调用：状态没变时只做几次属性读取，不写页面。
+     * 播放器组件还没出现时也先套上布局，YouTube 一画出来就在最终位置
      */
     apply() {
+      const { Classes } = Constants;
       const watchFlexy = DOM.getWatchFlexy();
-      if (!watchFlexy) {
-        HomeLayout.setLayoutClasses([]);
-        this.resetState();
-        return;
-      }
+      const chatFrame = DOM.getWatchChatFrame(watchFlexy);
+      const hasChat = !!chatFrame;
 
-      this.syncPlayerSize();
-      this.attachObservers();
-      this.updateEngagementPanelState(watchFlexy);
-      this.updateTheaterModeState(watchFlexy);
+      if (hasChat) this.autoCollapseLiveChatPanel(chatFrame);
+      else State.layout.watchChatSeenKey = '';
 
-      if (DOM.hasWatchSidebarChat(watchFlexy)) {
-        if (HomeLayout.setLayoutClasses([
-          'tm-youtube-layout-plus-watch',
-          'tm-youtube-layout-plus-watch-chat',
-        ])) this.nudgePlayerResize();
-        this.updateChatPanelState(watchFlexy);
-        this.autoCollapseLiveChatPanel(watchFlexy);
-        return;
-      }
+      // 直播间刚打开时聊天可能先展开、随后才被收起，收起之前不让它撑出侧栏
+      const chatSettled = State.layout.lastAutoCollapsedWatchChatKey === DOM.getWatchPageKey();
+      const chatOpen = hasChat && chatSettled && DOM.isWatchChatExpanded(chatFrame);
+      const panelOpen = DOM.hasOpenEngagementPanel(watchFlexy);
 
-      if (HomeLayout.setLayoutClasses([
+      HomeLayout.setLayoutClasses([
         'tm-youtube-layout-plus-watch',
-        'tm-youtube-layout-plus-watch-plain',
-      ])) this.nudgePlayerResize();
-      this.hideReplayPrompt();
+        hasChat ? 'tm-youtube-layout-plus-watch-chat' : 'tm-youtube-layout-plus-watch-plain',
+      ]);
+      const rootClasses = document.documentElement.classList;
+      rootClasses.toggle(Classes.WATCH_PANEL_OPEN, panelOpen);
+      rootClasses.toggle(Classes.WATCH_THEATER, DOM.isTheaterModeActive(watchFlexy));
+      rootClasses.toggle(Classes.WATCH_CHAT_OPEN, chatOpen);
+      rootClasses.toggle(Classes.WATCH_CHAT_COLLAPSED, hasChat && !chatOpen);
+      const isVertical = this.updateVideoOrientation();
+
+      if (!watchFlexy) return;
+
+      this.attachObservers(watchFlexy);
+      const sizingKey = `${chatOpen}:${panelOpen}:${isVertical}`;
+      if (State.layout.lastPlayerSizingKey !== sizingKey) {
+        State.layout.lastPlayerSizingKey = sizingKey;
+        this.nudgePlayerResize();
+      }
+      this.updateReplayPrompt(hasChat);
     },
 
     /**
-     * 重置状态
+     * 离开观看页：停掉监听并清除状态
      */
-    resetState({ clearSizing = true, preserveTransitionLayout = false } = {}) {
-      const root = document.documentElement;
-
-      State.layout.lastWatchChatExpanded = null;
-      State.layout.lastEngagementPanelOpen = null;
-      State.layout.lastTheaterMode = null;
-      State.layout.lastPlayerSyncKey = '';
-
-      root.removeAttribute(Constants.WATCH_READY_ATTR);
-      root.classList.remove(
+    leave() {
+      this.detachObservers();
+      this.cancelRechecks();
+      this.releaseInfo();
+      State.layout.lastPlayerSizingKey = '';
+      State.layout.lastAutoCollapsedWatchChatKey = '';
+      State.layout.watchChatSeenKey = '';
+      document.documentElement.classList.remove(
         Constants.Classes.WATCH_PANEL_OPEN,
         Constants.Classes.WATCH_THEATER,
         Constants.Classes.WATCH_CHAT_OPEN,
-        Constants.Classes.WATCH_CHAT_COLLAPSED
+        Constants.Classes.WATCH_CHAT_COLLAPSED,
+        Constants.Classes.WATCH_VERTICAL
       );
-
-      if (!preserveTransitionLayout) {
-        root.classList.remove(Constants.Classes.WATCH_VERTICAL);
-      }
-
-      if (clearSizing) {
-        root.style.removeProperty('--tm-watch-content-width');
-        root.style.removeProperty('--tm-watch-vertical-player-width');
-        this.clearRouteTransitionPlayerLock();
-      }
     },
 
     /**
      * 更新视频方向
      */
     updateVideoOrientation() {
-      if (!DOM.isWatchPage()) {
-        document.documentElement.classList.remove(Constants.Classes.WATCH_VERTICAL);
-        return false;
-      }
-
-      const video = document.querySelector(
-        '#movie_player video.html5-main-video, .html5-video-player video.html5-main-video, video.html5-main-video'
-      );
-      if (!video) {
-        document.documentElement.classList.remove(Constants.Classes.WATCH_VERTICAL);
-        return false;
-      }
-
-      if (video.dataset.tmYlpOrientationListener !== '1') {
-        const resync = () => {
-          this.updateVideoOrientation();
-          this.syncPlayerSize();
-        };
-        video.addEventListener('loadedmetadata', resync, { passive: true });
-        video.addEventListener('resize', resync, { passive: true });
-        video.dataset.tmYlpOrientationListener = '1';
-      }
-
-      const width = Number(video.videoWidth) || 0;
-      const height = Number(video.videoHeight) || 0;
-      const isVertical = width > 0 && height > 0 && height / width >= 1.12;
+      const video = document.querySelector('#movie_player video.html5-main-video');
+      const width = video?.videoWidth || 0;
+      const height = video?.videoHeight || 0;
+      const isVertical = width > 0 && height / width >= 1.12;
       document.documentElement.classList.toggle(Constants.Classes.WATCH_VERTICAL, isVertical);
       return isVertical;
-    },
-
-    /**
-     * 同步播放器尺寸
-     */
-    syncPlayerSize() {
-      if (!DOM.isWatchPage()) {
-        this.resetState();
-        return;
-      }
-
-      const isVertical = this.updateVideoOrientation();
-      const gutter = Math.min(40, Math.max(16, window.innerWidth * 0.024));
-      const width = Math.min(Constants.Layout.MAX_LAYOUT_WIDTH, Math.max(320, Math.round(window.innerWidth - gutter * 2)));
-      const verticalPlayerWidth = Math.min(460, width);
-      const key = `${width}:${verticalPlayerWidth}:${isVertical ? 'v' : 'h'}`;
-
-      if (State.layout.lastPlayerSyncKey === key) {
-        if (!document.documentElement.hasAttribute(Constants.WATCH_READY_ATTR)) {
-          document.documentElement.setAttribute(Constants.WATCH_READY_ATTR, '1');
-        }
-        return;
-      }
-
-      State.layout.lastPlayerSyncKey = key;
-      document.documentElement.style.setProperty('--tm-watch-content-width', `${width}px`);
-      document.documentElement.style.setProperty('--tm-watch-vertical-player-width', `${verticalPlayerWidth}px`);
-      document.documentElement.setAttribute(Constants.WATCH_READY_ATTR, '1');
-      this.nudgePlayerResize();
     },
 
     /**
@@ -2956,321 +2960,132 @@
     },
 
     /**
-     * 附加观察者
+     * 监听剧院模式、互动面板和聊天的开合，不需要定时检查。多数体现在元素属性上；
+     * 也有点击后才插入、关闭时直接移除的面板，所以还要监听面板和聊天容器里节点的增减
      */
-    attachObservers() {
-      if (!DOM.isWatchPage()) {
-        this.detachObservers();
-        return;
-      }
+    attachObservers(watchFlexy) {
+      const containers = [...watchFlexy.querySelectorAll('#chat-container, #panels')];
+      const observed = State.observers.watchContainers;
+      if (
+        State.observers.watchFlexyElement === watchFlexy
+        && containers.length === observed.length
+        && containers.every((container, index) => container === observed[index])
+      ) return;
 
-      const watchFlexy = DOM.getWatchFlexy();
-      if (watchFlexy && watchFlexy !== State.observers.watchFlexyObservedElement) {
-        State.observers.watchFlexyAttr?.disconnect();
-        State.observers.watchFlexyAttr = new MutationObserver(() => {
-          const flexy = DOM.getWatchFlexy();
-          if (!flexy) return;
-          this.syncPlayerSize();
-          this.updateTheaterModeState(flexy);
-          this.updateEngagementPanelState(flexy);
-          if (document.documentElement.classList.contains('tm-youtube-layout-plus-watch-chat')) {
-            this.updateChatPanelState(flexy);
-          }
-        });
-
-        try {
-          State.observers.watchFlexyAttr.observe(watchFlexy, {
-            attributes: true,
-            attributeFilter: [
-              'theater', 'is-two-columns_', 'live-chat-collapsed',
-              'is-live', 'is-live-content', 'fullscreen', 'hidden',
-            ],
-          });
-          State.observers.watchFlexyObservedElement = watchFlexy;
-        } catch {
-          State.observers.watchFlexyObservedElement = null;
-        }
-      }
+      this.detachObservers();
+      State.observers.watch = new MutationObserver((mutations) => {
+        const relevant = mutations.some(({ type, target }) => (
+          type === 'childList'
+          || target === watchFlexy
+          || target.localName === 'ytd-engagement-panel-section-list-renderer'
+          || target.localName === 'ytd-live-chat-frame'
+        ));
+        if (relevant && DOM.isWatchPage()) this.apply();
+      });
+      State.observers.watch.observe(watchFlexy, {
+        attributes: true,
+        subtree: true,
+        attributeFilter: ['theater', 'fullscreen', 'should-stamp-chat', 'visibility', 'collapsed', 'hidden'],
+      });
+      for (const container of containers) State.observers.watch.observe(container, { childList: true });
+      State.observers.watchFlexyElement = watchFlexy;
+      State.observers.watchContainers = containers;
     },
 
     /**
      * 分离观察者
      */
     detachObservers() {
-      State.observers.watchFlexyAttr?.disconnect();
-      State.observers.watchFlexyAttr = null;
-      State.observers.watchFlexyObservedElement = null;
+      State.observers.watch?.disconnect();
+      State.observers.watch = null;
+      State.observers.watchFlexyElement = null;
+      State.observers.watchContainers = [];
     },
 
     /**
-     * 更新互动面板状态
+     * 聊天框和提示卡片的内容由 YouTube 稍后填入，不触发上面监听的属性，所以补查几次。
+     * 换视频、数据到齐、聊天框出现时各重新算起：网络慢时它们可能相隔很久。
+     * 聊天框出现后补查完一轮仍没能收起，就不再等，按它实际的开合显示
      */
-    updateEngagementPanelState(watchFlexy) {
-      const open = DOM.isWatchPage() && DOM.hasOpenEngagementPanel(watchFlexy);
-      document.documentElement.classList.toggle(Constants.Classes.WATCH_PANEL_OPEN, open);
-      if (State.layout.lastEngagementPanelOpen !== null && State.layout.lastEngagementPanelOpen !== open) {
-        this.nudgePlayerResize();
-      }
-      State.layout.lastEngagementPanelOpen = open;
+    scheduleRechecks() {
+      this.cancelRechecks();
+      const pageKey = DOM.getWatchPageKey();
+      State.timers.watchRechecks = Constants.Timing.WATCH_RECHECK_DELAYS.map((delay, index, delays) => (
+        setTimeout(() => {
+          if (!DOM.isWatchPage() || DOM.getWatchPageKey() !== pageKey) return;
+          const chatSeen = State.layout.watchChatSeenKey === pageKey;
+          this.apply();
+          const isLast = index === delays.length - 1;
+          if (!isLast || !chatSeen || State.layout.lastAutoCollapsedWatchChatKey === pageKey) return;
+          State.layout.lastAutoCollapsedWatchChatKey = pageKey;
+          this.apply();
+        }, delay)
+      ));
+    },
+
+    cancelRechecks() {
+      State.timers.watchRechecks.forEach(clearTimeout);
+      State.timers.watchRechecks = [];
     },
 
     /**
-     * 更新剧院模式状态
+     * 换视频时先藏起标题、简介和评论，新视频的数据填好再显示，避免看到上一个视频的信息
      */
-    updateTheaterModeState(watchFlexy) {
-      const inTheater = DOM.isTheaterModeActive(watchFlexy);
-      document.documentElement.classList.toggle(Constants.Classes.WATCH_THEATER, inTheater);
-      State.layout.lastTheaterMode = inTheater;
+    holdInfo() {
+      document.documentElement.classList.add(Constants.Classes.ROUTE_TRANSITION);
+      this.releaseInfoAfter(Constants.Timing.INFO_HOLD_MAX_MS);
+    },
+
+    releaseInfoAfter(delay) {
+      clearTimeout(State.timers.infoHold);
+      State.timers.infoHold = setTimeout(() => this.releaseInfo(), delay);
+    },
+
+    releaseInfo() {
+      clearTimeout(State.timers.infoHold);
+      State.timers.infoHold = null;
+      document.documentElement.classList.remove(Constants.Classes.ROUTE_TRANSITION);
     },
 
     /**
-     * 更新聊天面板状态
+     * 每个直播/回放打开时自动收起一次聊天面板，之后由用户自己开合
      */
-    updateChatPanelState(watchFlexy) {
-      const chatFrame = watchFlexy.querySelector('ytd-live-chat-frame#chat');
-      const openPanelButton = DOM.findOpenPanelButton();
-      const chatVisible = !!chatFrame && Utils.isVisible(chatFrame);
-      const panelExpanded = chatVisible || !!(openPanelButton && openPanelButton.disabled);
-
-      document.documentElement.classList.toggle(Constants.Classes.WATCH_CHAT_OPEN, panelExpanded);
-      document.documentElement.classList.toggle(Constants.Classes.WATCH_CHAT_COLLAPSED, !panelExpanded);
-      if (State.layout.lastWatchChatExpanded !== panelExpanded) this.nudgePlayerResize();
-      State.layout.lastWatchChatExpanded = panelExpanded;
-    },
-
-    /**
-     * 停止聊天状态同步
-     */
-    stopChatStateSync() {
-      if (!State.timers.watchChatState) return;
-      clearInterval(State.timers.watchChatState);
-      State.timers.watchChatState = null;
-    },
-
-    /**
-     * 启动聊天状态同步
-     */
-    startChatStateSync() {
-      this.stopChatStateSync();
-      if (!DOM.isWatchPage()) return;
-
-      State.timers.watchChatState = setInterval(() => {
-        if (!DOM.isWatchPage()) {
-          this.stopChatStateSync();
-          return;
-        }
-
-        const watchFlexy = DOM.getWatchFlexy();
-        if (!watchFlexy) return;
-
-        this.updateEngagementPanelState(watchFlexy);
-        this.updateTheaterModeState(watchFlexy);
-
-        const hasSidebarChat = DOM.hasWatchSidebarChat(watchFlexy);
-        const hasWatchChatClass = document.documentElement.classList.contains('tm-youtube-layout-plus-watch-chat');
-
-        if (hasSidebarChat && !hasWatchChatClass) {
-          Scheduler.scheduleApply();
-          return;
-        }
-
-        if (!hasSidebarChat || !hasWatchChatClass) return;
-        this.updateChatPanelState(watchFlexy);
-      }, 500);
-    },
-
-    /**
-     * 自动折叠直播聊天面板
-     */
-    autoCollapseLiveChatPanel(watchFlexy) {
+    autoCollapseLiveChatPanel(chatFrame) {
       const watchPageKey = DOM.getWatchPageKey();
       if (State.layout.lastAutoCollapsedWatchChatKey === watchPageKey) return;
 
-      const chatFrameHost = watchFlexy.querySelector('ytd-live-chat-frame#chat');
-      const openPanelButton = DOM.findOpenPanelButton();
-
-      if (openPanelButton && !openPanelButton.disabled) {
+      if (!DOM.isWatchChatExpanded(chatFrame)) {
         State.layout.lastAutoCollapsedWatchChatKey = watchPageKey;
         return;
       }
 
-      if (chatFrameHost?.hasAttribute('collapsed')) {
-        State.layout.lastAutoCollapsedWatchChatKey = watchPageKey;
-        return;
-      }
-
-      const hostToggleButton = chatFrameHost?.querySelector(
+      const closeButton = chatFrame.querySelector(
         '#show-hide-button button, #show-hide-button yt-button-shape button, #show-hide-button tp-yt-paper-button'
-      );
-
-      if (hostToggleButton) {
-        hostToggleButton.click();
-        State.layout.lastAutoCollapsedWatchChatKey = watchPageKey;
-        setTimeout(() => Scheduler.scheduleApply(), 80);
+      ) || Array.from(
+        DOM.safeGetIframeDocument(chatFrame.querySelector('#chatframe, iframe'))?.querySelectorAll('button') || []
+      ).find(button => /close/i.test(button.getAttribute('aria-label') || ''));
+      if (!closeButton) {
+        // 收起按钮还没填进来：从聊天框出现这一刻起补查
+        if (State.layout.watchChatSeenKey !== watchPageKey) {
+          State.layout.watchChatSeenKey = watchPageKey;
+          this.scheduleRechecks();
+        }
         return;
       }
 
-      const chatFrame = watchFlexy.querySelector(
-        'ytd-live-chat-frame#chat #chatframe, ytd-live-chat-frame#chat iframe, #chatframe'
-      );
-      const chatDoc = DOM.safeGetIframeDocument(chatFrame);
-      if (!chatDoc) return;
-
-      const closeButton = Array.from(chatDoc.querySelectorAll('button')).find(
-        button => /close/i.test(button.getAttribute('aria-label') || '')
-      );
-
-      if (closeButton) {
-        closeButton.click();
-        State.layout.lastAutoCollapsedWatchChatKey = watchPageKey;
-        setTimeout(() => Scheduler.scheduleApply(), 80);
-      }
+      State.layout.lastAutoCollapsedWatchChatKey = watchPageKey;
+      closeButton.click();
+      Scheduler.scheduleApply(80);
     },
 
     /**
-     * 隐藏重播提示
+     * 没有聊天可看时，隐藏“实时聊天重播”提示卡片
      */
-    hideReplayPrompt() {
+    updateReplayPrompt(hasChat) {
       const teaserCarousel = document.querySelector('ytd-watch-metadata #teaser-carousel');
       if (!teaserCarousel) return;
-
-      const teaserText = DOM.getWatchTeaserText();
-      if (DOM.hasLiveWatchPrompt(teaserText)) {
-        teaserCarousel.classList.remove(Constants.Classes.REPLAY_HIDE);
-        return;
-      }
-
-      const watchFlexy = DOM.getWatchFlexy();
-      if (watchFlexy && DOM.hasReplayWatchPrompt(teaserText) && DOM.hasWatchSidebarChat(watchFlexy)) {
-        teaserCarousel.classList.remove(Constants.Classes.REPLAY_HIDE);
-        return;
-      }
-
-      const replayPrompt = Array.from(
-        teaserCarousel.querySelectorAll('yt-video-metadata-carousel-view-model')
-      ).find(card => {
-        const text = (card.innerText || card.textContent || '').trim();
-        return /live chat replay/i.test(text) || /see what others said about this video while it was live/i.test(text);
-      });
-
-      if (!replayPrompt) {
-        teaserCarousel.classList.remove(Constants.Classes.REPLAY_HIDE);
-      } else {
-        teaserCarousel.classList.add(Constants.Classes.REPLAY_HIDE);
-      }
-    },
-
-    /**
-     * 清除隐藏的重播提示
-     */
-    clearHiddenReplayPrompts() {
-      for (const el of document.querySelectorAll('.' + Constants.Classes.REPLAY_HIDE)) {
-        el.classList.remove(Constants.Classes.REPLAY_HIDE);
-      }
-    },
-
-    /**
-     * 获取播放器锁定元素
-     */
-    getPlayerLockElement() {
-      const selectors = [
-        'ytd-watch-flexy #player-theater-container',
-        'ytd-watch-flexy #player-full-bleed-container',
-        'ytd-watch-flexy #player-container-outer',
-        'ytd-watch-flexy #player-container',
-        'ytd-watch-flexy #player',
-      ];
-
-      return selectors
-        .map(selector => document.querySelector(selector))
-        .find(element => {
-          if (!element) return false;
-          const rect = element.getBoundingClientRect();
-          return rect.width >= 240 && rect.height >= 120;
-        }) || null;
-    },
-
-    /**
-     * 锁定路由过渡播放器
-     */
-    lockRouteTransitionPlayer() {
-      if (DOM.isFullscreenActive()) return;
-
-      const player = this.getPlayerLockElement();
-      if (!player) return;
-
-      const rect = player.getBoundingClientRect();
-      const rootStyle = document.documentElement.style;
-
-      rootStyle.setProperty('--tm-watch-transition-player-top', `${Math.round(rect.top)}px`);
-      rootStyle.setProperty('--tm-watch-transition-player-left', `${Math.round(rect.left)}px`);
-      rootStyle.setProperty('--tm-watch-transition-player-width', `${Math.round(rect.width)}px`);
-      rootStyle.setProperty('--tm-watch-transition-player-height', `${Math.round(rect.height)}px`);
-
-      player.dataset.tmWatchTransitionLock = 'true';
-    },
-
-    /**
-     * 清除路由过渡播放器锁定
-     */
-    clearRouteTransitionPlayerLock() {
-      const rootStyle = document.documentElement.style;
-      rootStyle.removeProperty('--tm-watch-transition-player-top');
-      rootStyle.removeProperty('--tm-watch-transition-player-left');
-      rootStyle.removeProperty('--tm-watch-transition-player-width');
-      rootStyle.removeProperty('--tm-watch-transition-player-height');
-
-      for (const element of document.querySelectorAll('[data-tm-watch-transition-lock="true"]')) {
-        delete element.dataset.tmWatchTransitionLock;
-      }
-    },
-
-    /**
-     * 启动引导
-     */
-    startBootstrap() {
-      this.stopBootstrap();
-      if (!DOM.isWatchPage()) return;
-
-      State.layout.watchBootstrapStep = 0;
-
-      const run = () => {
-        if (!DOM.isWatchPage()) {
-          this.stopBootstrap();
-          return;
-        }
-
-        Scheduler.scheduleApply();
-        this.attachObservers();
-        this.syncPlayerSize();
-
-        const measured = !!State.layout.lastPlayerSyncKey;
-        const observersReady = !!State.observers.watchFlexyObservedElement;
-
-        if (measured && observersReady) {
-          this.stopBootstrap();
-          return;
-        }
-
-        if (State.layout.watchBootstrapStep >= Constants.Timing.WATCH_BOOTSTRAP_DELAYS.length - 1) {
-          this.stopBootstrap();
-          return;
-        }
-
-        State.layout.watchBootstrapStep += 1;
-        State.timers.watchBootstrap = setTimeout(run, Constants.Timing.WATCH_BOOTSTRAP_DELAYS[State.layout.watchBootstrapStep]);
-      };
-
-      run();
-    },
-
-    /**
-     * 停止引导
-     */
-    stopBootstrap() {
-      if (!State.timers.watchBootstrap) return;
-      clearTimeout(State.timers.watchBootstrap);
-      State.timers.watchBootstrap = null;
+      const hide = !hasChat && DOM.hasReplayWatchPrompt(teaserCarousel);
+      teaserCarousel.classList.toggle(Constants.Classes.REPLAY_HIDE, hide);
     },
   };
 
@@ -3284,6 +3099,15 @@
     init() {
       State.theme.currentMode = Storage.loadThemeMode();
       State.theme.lastPersistedMode = State.theme.currentMode;
+      if (document.readyState === 'complete') this.captureLoadedTheme();
+    },
+
+    /**
+     * 记下页面是以哪个主题打开的。“跟随系统”时 YouTube 启动后才标上深色，
+     * 所以等它完成首次加载再记；此前就切换主题的话，在切换前记
+     */
+    captureLoadedTheme() {
+      if (State.theme.pageLoadedDark !== null) return;
       State.theme.pageLoadedDark = document.documentElement.hasAttribute('dark');
       document.documentElement.setAttribute(Constants.LOADED_THEME_ATTR, State.theme.pageLoadedDark ? 'dark' : 'light');
     },
@@ -3354,6 +3178,7 @@
         if (event.detail?.actionName === actionName) notified = true;
       };
 
+      this.captureLoadedTheme();
       this.scopeLoadedThemeOverrides();
       app.unregisterActionMap(Constants.THEME_TOGGLED_APP_HANDLERS);
       window.addEventListener('yt-action', onAction, true);
@@ -3789,7 +3614,6 @@
      */
     applyLayout() {
       StyleManager.ensure();
-      HomeLayout.applyGridColumns();
 
       try {
         ThemeManager.ensureSwitcher();
@@ -3800,49 +3624,36 @@
 
       if (DOM.isHomePage()) {
         HomeLayout.apply();
-        return;
-      }
-
-      if (DOM.isWatchPage()) {
+      } else if (DOM.isWatchPage()) {
         WatchLayout.apply();
-        return;
+      } else {
+        HomeLayout.setLayoutClasses([]);
       }
-
-      HomeLayout.setLayoutClasses([]);
-      HomeLayout.clearSideCardThumbnailFit();
-      WatchLayout.resetState();
     },
 
     /**
-     * 队列应用
+     * 立即应用，并取消尚未执行的排队
      */
-    queueApply() {
-      if (State.applyFrame) return;
-      State.applyFrame = requestAnimationFrame(() => {
-        State.applyFrame = 0;
-        this.applyLayout();
-      });
+    flush() {
+      clearTimeout(State.timers.applyDelay);
+      State.timers.applyDelay = null;
+      cancelAnimationFrame(State.applyFrame);
+      State.applyFrame = 0;
+      this.applyLayout();
     },
 
     /**
-     * 调度应用
+     * 调度应用：不带延迟的在下一帧执行；带延迟的合并执行，已在排队时不重新计时，
+     * 否则加载期间页面不停变化，会一直推迟
      */
     scheduleApply(delay = 0) {
       if (delay > 0) {
-        clearTimeout(State.timers.applyDelay);
-        State.timers.applyDelay = setTimeout(() => {
-          State.timers.applyDelay = null;
-          this.queueApply();
-        }, delay);
+        if (State.timers.applyDelay || State.applyFrame) return;
+        State.timers.applyDelay = setTimeout(() => this.flush(), delay);
         return;
       }
-
-      if (State.timers.applyDelay) {
-        clearTimeout(State.timers.applyDelay);
-        State.timers.applyDelay = null;
-      }
-
-      this.queueApply();
+      if (State.applyFrame) return;
+      State.applyFrame = requestAnimationFrame(() => this.flush());
     },
   };
 
@@ -3850,108 +3661,111 @@
   // 模块12: 路由管理
   // ============================================================================
   const Router = {
-    /**
-     * 开始路由过渡
-     */
-    startTransition() {
-      if (!DOM.isWatchPage() && !DOM.getWatchFlexy()) return;
-
-      if (State.timers.routeTransition) {
-        clearTimeout(State.timers.routeTransition);
-        State.timers.routeTransition = null;
-      }
-
-      if (DOM.isWatchPage()) {
-        WatchLayout.syncPlayerSize();
-        WatchLayout.lockRouteTransitionPlayer();
-      }
-
-      document.documentElement.classList.add(Constants.Classes.ROUTE_TRANSITION);
+    pageFromUrl() {
+      if (location.pathname === '/') return 'home';
+      if (location.pathname === '/watch') return 'watch';
+      return 'other';
     },
 
     /**
-     * 完成路由过渡
+     * 网址已经变了，但屏幕上还是旧页面。这时换布局，旧页面会露出原版样子
      */
-    finishTransition(delay = 220, attempts = 6) {
-      if (State.timers.routeTransition) {
-        clearTimeout(State.timers.routeTransition);
-      }
-
-      State.timers.routeTransition = setTimeout(() => {
-        if (!DOM.isWatchPage() && DOM.getWatchFlexy() && attempts > 0) {
-          State.timers.routeTransition = null;
-          this.finishTransition(100, attempts - 1);
-          return;
-        }
-
-        State.timers.routeTransition = null;
-        document.documentElement.classList.remove(Constants.Classes.ROUTE_TRANSITION);
-        WatchLayout.clearRouteTransitionPlayerLock();
-
-        if (!DOM.isWatchPage()) {
-          WatchLayout.resetState();
-        }
-      }, delay);
+    isPageSwapPending() {
+      const shown = document.querySelector('ytd-page-manager > :not([hidden])');
+      if (!shown) return false;
+      let shownPage = 'other';
+      if (shown.localName === 'ytd-watch-flexy') shownPage = 'watch';
+      else if (shown.getAttribute('page-subtype') === 'home') shownPage = 'home';
+      return shownPage !== this.pageFromUrl();
     },
 
     /**
-     * 处理路由变化
+     * 让布局跟上当前网址对应的页面，返回是否有变化
      */
-    handleChange(force = false) {
-      const nextUrl = location.href;
-      if (!force && nextUrl === State.currentUrl) {
-        this.finishTransition();
-        return;
-      }
+    sync() {
+      clearTimeout(State.timers.pageSwap);
+      State.timers.pageSwap = null;
 
-      State.currentUrl = nextUrl;
-      WatchLayout.clearHiddenReplayPrompts();
+      const url = location.href;
+      const page = this.pageFromUrl();
+      const previousPage = State.page;
+      if (page === previousPage && url === State.currentUrl) return false;
 
-      if (!DOM.isHomePage()) {
+      State.currentUrl = url;
+      State.page = page;
+
+      if (page !== 'home') {
         State.layout.lastAutoCollapsedHomeUrl = '';
         State.layout.homeGuideUserExpanded = false;
         HomeLayout.cancelGuideCollapseRetry();
         HomeLayout.setGuideAutoCollapse(false);
-      } else if (!State.layout.homeGuideUserExpanded) {
-        HomeLayout.setGuideAutoCollapse(true);
       }
 
-      if (!DOM.isWatchPage()) {
-        State.layout.lastAutoCollapsedWatchChatKey = '';
-        WatchLayout.stopBootstrap();
-        WatchLayout.stopChatStateSync();
-        WatchLayout.detachObservers();
-        WatchLayout.resetState({
-          clearSizing: !document.documentElement.classList.contains(Constants.Classes.ROUTE_TRANSITION),
-          preserveTransitionLayout: document.documentElement.classList.contains(Constants.Classes.ROUTE_TRANSITION),
-        });
-      } else {
-        WatchLayout.resetState({ clearSizing: false });
-        WatchLayout.detachObservers();
-        WatchLayout.startBootstrap();
-        WatchLayout.startChatStateSync();
+      if (page === 'watch') {
+        WatchLayout.scheduleRechecks();
+      } else if (previousPage === 'watch') {
+        WatchLayout.leave();
       }
 
-      // 动态管理 bodyObserver
-      if (DOM.isHomePage()) {
-        ObserverManager.startBody();
-      } else {
-        ObserverManager.stopBody();
-      }
-
-      Scheduler.scheduleApply();
-      this.finishTransition();
+      Scheduler.flush();
+      ObserverManager.update();
+      return true;
     },
 
     /**
-     * 启动路由监听
+     * 开始跳转：此时屏幕上还是旧页面，不动它的布局；只有换视频时先藏起旧视频的信息
+     */
+    onNavigateStart(event) {
+      State.navigation.dataUpdated = false;
+      State.navigation.finished = false;
+      if (DOM.isWatchPage() && event.detail?.pageType === 'watch') WatchLayout.holdInfo();
+    },
+
+    /**
+     * YouTube 刚把新页面换上来、还没画到屏幕上：同一时刻换好布局，不会先露出原版
+     */
+    onPageShown() {
+      const wasWatchPage = DOM.isWatchPage();
+      this.sync();
+      if (!DOM.isWatchPage() || wasWatchPage) return;
+      // 内容已有缓存时，数据在换页之前就填好了，不需要再藏
+      if (State.navigation.dataUpdated) return;
+      WatchLayout.holdInfo();
+      if (State.navigation.finished) WatchLayout.releaseInfoAfter(Constants.Timing.INFO_HOLD_AFTER_FINISH_MS);
+    },
+
+    onPageDataUpdated() {
+      State.navigation.dataUpdated = true;
+      if (!DOM.isWatchPage()) return;
+      Scheduler.flush();
+      WatchLayout.scheduleRechecks();
+      if (document.documentElement.classList.contains(Constants.Classes.ROUTE_TRANSITION)) {
+        WatchLayout.releaseInfoAfter(0);
+      }
+    },
+
+    onNavigateFinish() {
+      State.navigation.finished = true;
+      ThemeManager.captureLoadedTheme();
+      if (this.isPageSwapPending()) {
+        // 内容已有缓存时，“跳转完成”会早于换页，等 onPageShown 处理；这里只留兜底
+        clearTimeout(State.timers.pageSwap);
+        State.timers.pageSwap = setTimeout(() => this.sync(), Constants.Timing.PAGE_SWAP_MAX_MS);
+      } else if (!this.sync()) {
+        Scheduler.flush();
+      }
+      if (document.documentElement.classList.contains(Constants.Classes.ROUTE_TRANSITION)) {
+        WatchLayout.releaseInfoAfter(Constants.Timing.INFO_HOLD_AFTER_FINISH_MS);
+      }
+    },
+
+    /**
+     * 兜底：网址变了却没有收到 YouTube 的跳转通知
      */
     startWatching() {
       if (State.timers.route) return;
-
       State.timers.route = setInterval(() => {
-        if (location.href === State.currentUrl) return;
-        this.handleChange();
+        if (location.href !== State.currentUrl && !this.isPageSwapPending()) this.sync();
       }, Constants.Timing.ROUTE_POLL_INTERVAL_MS);
     },
   };
@@ -3961,39 +3775,26 @@
   // ============================================================================
   const ObserverManager = {
     /**
-     * 启动 body 观察者
+     * 首页需要一直监听内容变化；其它页面只在顶栏切换器插好之前监听
      */
+    update() {
+      if (!document.body) return;
+      if (DOM.isHomePage() || !document.getElementById(Constants.THEME_SWITCHER_ID)) {
+        this.startBody();
+      } else {
+        this.stopBody();
+      }
+    },
+
     startBody() {
       if (State.observers.body) return;
-
-      State.observers.body = new MutationObserver((mutations) => {
-        if (DOM.isWatchPage()) return;
-
-        const hasRelevantMutation = mutations.some((mutation) => {
-          const target = mutation.target instanceof Element ? mutation.target : mutation.target?.parentElement;
-          if (!target) return false;
-          if (target.closest('#movie_player, .html5-video-player, #chatframe')) return false;
-          return true;
-        });
-
-        if (hasRelevantMutation) {
-          const feedChanged = mutations.some(mutation => (
-            (mutation.addedNodes.length || mutation.removedNodes.length)
-            && mutation.target instanceof Element
-            && mutation.target.matches('#contents.ytd-rich-grid-renderer, ytd-rich-item-renderer, ytd-rich-item-renderer > #content')
-          ));
-          if (feedChanged && document.documentElement.classList.contains('tm-youtube-layout-plus-home')) {
-            // 在浏览器绘制之前就把位置、缩略图尺寸一次排好，不等下面的防抖
-            HomeLayout.applyHeroInlineLayout();
-          }
-          Scheduler.scheduleApply(Constants.Timing.OBSERVER_APPLY_DEBOUNCE_MS);
-        }
-      });
-
-      State.observers.body.observe(document.body, {
-        childList: true,
-        subtree: true,
-      });
+      State.observers.body = new MutationObserver(mutations => this.onBodyMutations(mutations));
+      State.observers.body.observe(document.body, { childList: true, subtree: true });
+      // 有些页面没有顶栏（例如弹出的聊天窗口），不一直等下去
+      clearTimeout(State.timers.switcherWait);
+      State.timers.switcherWait = setTimeout(() => {
+        if (!DOM.isHomePage()) this.stopBody();
+      }, Constants.Timing.SWITCHER_WAIT_MAX_MS);
     },
 
     /**
@@ -4003,6 +3804,69 @@
       if (!State.observers.body) return;
       State.observers.body.disconnect();
       State.observers.body = null;
+    },
+
+    onBodyMutations(mutations) {
+      // 顶栏一出现就插入切换器，与顶栏同时显示
+      if (!document.getElementById(Constants.THEME_SWITCHER_ID) && DOM.getLogoRenderer()) {
+        Scheduler.flush();
+        this.update();
+      }
+      if (!DOM.isHomePage()) return;
+
+      let change = '';
+      for (const mutation of mutations) {
+        const kind = this.classifyHomeMutation(mutation);
+        if (kind === 'feed') {
+          change = 'feed';
+          break;
+        }
+        if (kind === 'other' || (kind === 'append' && !change)) change = kind;
+      }
+      if (!change) return;
+
+      if (change === 'append') {
+        // 只是往下滚动加载了更多卡片，顶部不受影响
+        HomeLayout.trackRevealItems();
+        return;
+      }
+      if (change === 'feed') {
+        // 在浏览器绘制之前就把位置、缩略图尺寸一次排好，不等下面的合并执行
+        HomeLayout.applyHeroInlineLayout();
+      }
+      Scheduler.scheduleApply(Constants.Timing.OBSERVER_APPLY_DEBOUNCE_MS);
+    },
+
+    /**
+     * 判断一条首页变化要怎么处理：
+     * feed 影响顶部 5 张卡片；append 只在后面追加；other 需要稍后检查一遍；空字符串表示无关
+     */
+    classifyHomeMutation({ target, addedNodes, removedNodes }) {
+      const slots = State.hero.slots;
+      const slotsFilled = slots.length === 5 && slots.every(item => item.isConnected);
+
+      if (target.id === 'contents' && target.matches('#contents.ytd-rich-grid-renderer')) {
+        if (!slotsFilled) return 'feed';
+        const isAfterSlots = node => (
+          slots[4].compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING
+        );
+        for (const node of addedNodes) {
+          if (node.isConnected && !isAfterSlots(node)) return 'feed';
+        }
+        // 移除的只有“加载更多”占位块时，顶部同样不受影响
+        for (const node of removedNodes) {
+          if (node.localName === 'ytd-rich-item-renderer') return 'feed';
+        }
+        return 'append';
+      }
+
+      const item = target.closest('ytd-rich-item-renderer');
+      if (item) {
+        if (slotsFilled && !slots.includes(item)) return '';
+        return target === item || target.parentElement === item ? 'feed' : 'other';
+      }
+
+      return target.closest(Constants.HOME_IGNORED_MUTATIONS) ? '' : 'other';
     },
   };
 
@@ -4014,53 +3878,35 @@
      * 启动导航监听
      */
     startNavigation() {
-      document.addEventListener('yt-navigate-start', () => Router.startTransition(), true);
-      document.addEventListener('yt-navigate-finish', () => Router.handleChange(), true);
-      window.addEventListener('popstate', () => {
-        Router.startTransition();
-        Router.handleChange();
-      }, true);
+      document.addEventListener('yt-navigate-start', event => Router.onNavigateStart(event), true);
+      document.addEventListener('yt-page-type-changed', () => Router.onPageShown(), true);
+      document.addEventListener('yt-page-data-updated', () => Router.onPageDataUpdated(), true);
+      document.addEventListener('yt-navigate-finish', () => Router.onNavigateFinish(), true);
     },
 
     /**
      * 启动窗口监听
      */
     startWindow() {
+      // 观看页的宽度全由 CSS 计算，只有首页需要在窗口变化后重排
       window.addEventListener('resize', (event) => {
-        if (event && event.isTrusted === false) return;
-
-        if (State.timers.resize) clearTimeout(State.timers.resize);
-        if (State.resizeFrame) cancelAnimationFrame(State.resizeFrame);
-
-        State.resizeFrame = requestAnimationFrame(() => {
-          State.resizeFrame = 0;
-        });
-
+        if (event.target !== window || !event.isTrusted || !DOM.isHomePage()) return;
+        clearTimeout(State.timers.resize);
         State.timers.resize = setTimeout(() => {
           State.timers.resize = null;
-          if (DOM.isWatchPage()) WatchLayout.syncPlayerSize();
-          if (DOM.isHomePage()) {
-            HomeLayout.scheduleSideCardThumbnailFit();
-            if (!State.layout.homeGuideUserExpanded) {
-              HomeLayout.scheduleGuideCollapseRetry();
-            }
-          }
+          if (!DOM.isHomePage()) return;
+          if (!State.layout.homeGuideUserExpanded) HomeLayout.scheduleGuideCollapseRetry();
           Scheduler.scheduleApply();
         }, 80);
       }, true);
 
-      document.addEventListener('fullscreenchange', () => {
-        if (!DOM.isWatchPage()) return;
-        const watchFlexy = DOM.getWatchFlexy();
-        if (watchFlexy) {
-          WatchLayout.updateTheaterModeState(watchFlexy);
-          WatchLayout.updateEngagementPanelState(watchFlexy);
-        }
-        WatchLayout.syncPlayerSize();
-        Scheduler.scheduleApply();
-      }, true);
-
-      window.addEventListener('beforeunload', () => this.cleanupAll(), { once: true });
+      // 视频换源或分辨率变化后，可能在横屏和竖屏之间切换
+      const onVideoSize = (event) => {
+        if (!DOM.isWatchPage() || !(event.target instanceof HTMLVideoElement)) return;
+        if (event.target.classList.contains('html5-main-video')) WatchLayout.apply();
+      };
+      document.addEventListener('loadedmetadata', onVideoSize, true);
+      document.addEventListener('resize', onVideoSize, true);
     },
 
     /**
@@ -4073,7 +3919,7 @@
           : null;
         if (!trigger) return;
 
-        if (trigger.closest('#guide-button') && DOM.isHomePage()) {
+        if (DOM.isHomePage() && trigger.closest('#guide-button')) {
           const app = DOM.getApp();
           const drawer = document.querySelector('tp-yt-app-drawer#guide');
           const wasExpanded = trigger.getAttribute('aria-pressed') === 'true'
@@ -4089,25 +3935,12 @@
           }
         }
 
-        const text = (trigger.innerText || trigger.textContent || '').trim();
-        if (/open panel/i.test(text) && DOM.isWatchPage()) {
-          State.layout.lastAutoCollapsedWatchChatKey = DOM.getWatchPageKey();
-          Scheduler.scheduleApply(80);
-        }
-
         if (DOM.isWatchPage()) {
-          setTimeout(() => {
-            const watchFlexy = DOM.getWatchFlexy();
-            if (watchFlexy) {
-              WatchLayout.updateEngagementPanelState(watchFlexy);
-              WatchLayout.updateTheaterModeState(watchFlexy);
-            }
-            WatchLayout.syncPlayerSize();
-          }, 120);
-
-          setTimeout(() => {
-            if (DOM.isWatchPage()) WatchLayout.syncPlayerSize();
-          }, 360);
+          if (/open panel/i.test(trigger.textContent)) {
+            State.layout.lastAutoCollapsedWatchChatKey = DOM.getWatchPageKey();
+          }
+          // 面板也可能开在监听不到的位置，点击后补查一次
+          Scheduler.scheduleApply(120);
         }
       }, true);
 
@@ -4132,26 +3965,13 @@
         if (!card) return;
         document.documentElement.classList.toggle(Constants.Classes.PREVIEW_ON_HERO, card.classList.contains(Constants.Classes.HERO_MAIN));
       };
-      document.addEventListener('mouseover', (event) => {
-        if (!(event.target instanceof Element) || event.target.closest('ytd-video-preview')) return;
-        const card = event.target.closest('ytd-rich-item-renderer');
-        setHoveredCard(card);
-        syncPreviewRadius(card);
-      }, { capture: true, passive: true });
-      document.addEventListener('focusin', (event) => {
-        if (event.target instanceof Element) syncPreviewRadius(event.target.closest('ytd-rich-item-renderer'));
-      }, true);
-      document.documentElement.addEventListener('mouseleave', () => setHoveredCard(null));
-      document.addEventListener('yt-navigate-start', () => setHoveredCard(null), true);
 
-      // 小尺寸悬停预览（高度 < 150px）里，让进度条预览图跟随鼠标并限制在播放器范围内
-      document.addEventListener('mousemove', (event) => {
-        const target = event.target;
-        if (!(target instanceof Element)) return;
-        const preview = target.closest('ytd-video-preview');
-        if (!preview) return;
-        const media = preview.querySelector('.ytdVideoPreviewMediaContainer');
-        const board = preview.querySelector('.ytPlayerStoryboardHost');
+      // 小尺寸悬停预览（高度 < 150px）里，让进度条预览图跟随鼠标并限制在播放器范围内。
+      // 只在鼠标位于预览上时才监听移动
+      const onPreviewMove = (event) => {
+        const preview = event.target instanceof Element ? event.target.closest('ytd-video-preview') : null;
+        const media = preview?.querySelector('.ytdVideoPreviewMediaContainer');
+        const board = preview?.querySelector('.ytPlayerStoryboardHost');
         if (!media || !board) return;
         const mediaRect = media.getBoundingClientRect();
         if (mediaRect.height >= 150 || mediaRect.width <= 0) return;
@@ -4161,58 +3981,32 @@
         const max = mediaRect.width - half - margin;
         const x = max > min ? Math.min(max, Math.max(min, event.clientX - mediaRect.left)) : mediaRect.width / 2;
         preview.style.setProperty('--tm-sb-left', `${Math.round(x)}px`);
+      };
+      let trackingPreview = false;
+      const setPreviewTracking = (active) => {
+        if (active === trackingPreview) return;
+        trackingPreview = active;
+        const method = active ? 'addEventListener' : 'removeEventListener';
+        document[method]('mousemove', onPreviewMove, { capture: true, passive: true });
+      };
+
+      document.addEventListener('mouseover', (event) => {
+        if (!(event.target instanceof Element)) return;
+        const onPreview = !!event.target.closest('ytd-video-preview');
+        setPreviewTracking(onPreview);
+        if (onPreview) return;
+        const card = DOM.isHomePage() ? event.target.closest('ytd-rich-item-renderer') : null;
+        setHoveredCard(card);
+        syncPreviewRadius(card);
       }, { capture: true, passive: true });
-
-      document.addEventListener('keyup', (event) => {
-        if (!DOM.isWatchPage()) return;
-        if (event.key !== 't' && event.key !== 'T' && event.key !== 'f' && event.key !== 'F') return;
-
-        const target = event.target;
-        if (target instanceof HTMLElement) {
-          const tag = target.tagName;
-          if (tag === 'INPUT' || tag === 'TEXTAREA' || target.isContentEditable) return;
-        }
-
-        setTimeout(() => {
-          const watchFlexy = DOM.getWatchFlexy();
-          if (watchFlexy) WatchLayout.updateTheaterModeState(watchFlexy);
-          WatchLayout.syncPlayerSize();
-        }, 80);
+      document.addEventListener('focusin', (event) => {
+        if (!DOM.isHomePage() || !(event.target instanceof Element)) return;
+        syncPreviewRadius(event.target.closest('ytd-rich-item-renderer'));
       }, true);
-    },
-
-    /**
-     * 清理所有资源
-     */
-    cleanupAll() {
-      // 清理定时器
-      Object.values(State.timers).forEach(timer => {
-        if (timer) clearTimeout(timer);
+      document.addEventListener('yt-navigate-start', () => setHoveredCard(null), true);
+      Utils.whenRootReady(() => {
+        document.documentElement.addEventListener('mouseleave', () => setHoveredCard(null));
       });
-      Object.keys(State.timers).forEach(key => {
-        State.timers[key] = null;
-      });
-
-      // 清理观察者
-      State.reveal.observer?.disconnect();
-      State.reveal.observer = null;
-      ObserverManager.stopBody();
-      WatchLayout.detachObservers();
-      WatchLayout.stopBootstrap();
-      WatchLayout.stopChatStateSync();
-
-      // 清理动画帧
-      if (State.applyFrame) {
-        cancelAnimationFrame(State.applyFrame);
-        State.applyFrame = 0;
-      }
-      if (State.resizeFrame) {
-        cancelAnimationFrame(State.resizeFrame);
-        State.resizeFrame = 0;
-      }
-
-      // 清理缓存
-      State.elementDataCache = new WeakMap();
     },
   };
 
@@ -4221,17 +4015,24 @@
   // ============================================================================
   const App = {
     /**
-     * 初始化应用
+     * 初始化应用。脚本在 document-start 运行，这时页面可能连 <html> 都还没有：
+     * 样式和布局标记一有 <html> 就加上，赶在 YouTube 画出第一帧之前；依赖具体元素的部分等元素出现再做
      */
     init() {
       ThemeManager.init();
       State.grid.currentColumns = Storage.loadHomeGridColumns();
-      StyleManager.ensure();
-      Router.handleChange(true);
       EventListeners.startNavigation();
       EventListeners.startWindow();
       EventListeners.startInteraction();
-      Router.startWatching();
+
+      Utils.whenRootReady(() => {
+        Router.sync();
+        Router.startWatching();
+        Utils.whenBodyReady(() => {
+          ObserverManager.update();
+          Scheduler.scheduleApply();
+        });
+      });
     },
   };
 
