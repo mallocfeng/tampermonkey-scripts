@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Layout Plus
 // @namespace    https://qazwsx123.uk/
-// @version      0.14.0
+// @version      0.14.1
 // @description  Home: collapse guide, fixed hero layout for the first 5 videos, then 4/5 col grid below, hide Shorts. Flat chip bar. Watch: hide recommendations sidebar and center the player/content, while preserving live chat on streams/replays and engagement panels. Adds topbar theme and home grid switchers.
 // @author       Codex
 // @match        https://www.youtube.com/*
@@ -18,7 +18,7 @@
   const Constants = {
     // ID 常量
     STYLE_ID: 'tm-youtube-layout-plus-style',
-    STYLE_VERSION: '0.14.0',
+    STYLE_VERSION: '0.14.1',
     THEME_SWITCHER_ID: 'tm-youtube-layout-plus-theme-switcher',
     HOME_GRID_SWITCHER_ID: 'tm-youtube-layout-plus-home-grid-switcher',
     THEME_STATUS_ID: 'tm-youtube-layout-plus-theme-status',
@@ -51,6 +51,7 @@
 
     // 属性名
     WATCH_READY_ATTR: 'data-tm-watch-ready',
+    LOADED_THEME_ATTR: 'data-tm-loaded-theme',
 
     // 存储键
     Storage: {
@@ -611,6 +612,18 @@
           --tm-chip-bg-active: #ffffff;
           --tm-chip-text: rgba(255, 255, 255, 0.92);
           --tm-chip-text-active: #0f0f0f;
+        }
+
+        /* 频道页的横幅底色、@账号名和认证图标，YouTube 用页面打开时那个主题的颜色直接写进行内样式，
+           首页原地切换主题后再进频道页不会更新（深色下横幅变成一大片白，文字看不清），这里换成当前主题的颜色 */
+        html[${Constants.LOADED_THEME_ATTR}="light"][dark] .ytLightContainerShapeCone[style*="rgb(255, 255, 255) 90%"],
+        html[${Constants.LOADED_THEME_ATTR}="dark"]:not([dark]) .ytLightContainerShapeCone[style*="rgb(15, 15, 15) 90%"] {
+          background: var(--yt-sys-color-baseline--base-background) !important;
+        }
+
+        html[${Constants.LOADED_THEME_ATTR}="light"][dark] [class*="ytContentMetadataViewModel"][style*="color: rgb(15, 15, 15)"],
+        html[${Constants.LOADED_THEME_ATTR}="dark"]:not([dark]) [class*="ytContentMetadataViewModel"][style*="color: rgb(241, 241, 241)"] {
+          color: var(--yt-sys-color-baseline--text-primary) !important;
         }
 
         /* 首页默认折叠锁：防止浏览器缩放时 YouTube 瞬间恢复完整侧栏 */
@@ -3272,6 +3285,7 @@
       State.theme.currentMode = Storage.loadThemeMode();
       State.theme.lastPersistedMode = State.theme.currentMode;
       State.theme.pageLoadedDark = document.documentElement.hasAttribute('dark');
+      document.documentElement.setAttribute(Constants.LOADED_THEME_ATTR, State.theme.pageLoadedDark ? 'dark' : 'light');
     },
 
     /**
@@ -3323,6 +3337,7 @@
         !DOM.isHomePage()
         || typeof app?.unregisterActionMap !== 'function'
         || typeof app.registerActionMap !== 'function'
+        || typeof app.onDarkModeToggledAction !== 'function'
       ) return false;
 
       const html = document.documentElement;
@@ -3357,6 +3372,7 @@
       }
 
       this.syncMasthead(dark);
+      if (dark !== wasDark) this.resetCachedChannelHeader();
       return true;
     },
 
@@ -3374,6 +3390,23 @@
           }
         } catch {
           // 样式表尚未加载完或不可读
+        }
+      }
+    },
+
+    /**
+     * 切换前打开过频道页的话，YouTube 会留着页头给下一个频道用，横幅和链接仍是旧主题的颜色。
+     * 去掉它的页头数据，下次进入时 YouTube 填回完整数据并重建页头，频道配色随之更新；
+     * 重建后仍写死的底色和文字颜色由样式表里的规则纠正
+     */
+    resetCachedChannelHeader() {
+      for (const page of document.querySelectorAll('ytd-page-manager > ytd-browse[page-subtype="channels"]')) {
+        if (!page.data?.header) continue;
+        try {
+          // 换成新对象，不改动 YouTube 自己缓存的那一份
+          page.data = { ...page.data, header: undefined };
+        } catch (error) {
+          console.debug('YouTube Layout Plus header reset failed:', error);
         }
       }
     },
