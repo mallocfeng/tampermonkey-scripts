@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Layout Plus
 // @namespace    https://qazwsx123.uk/
-// @version      0.18.0
+// @version      0.18.1
 // @description  Home: collapse guide, fixed hero layout for the first 5 videos, then 4/5 col grid below, hide Shorts. Flat chip bar. Watch: hide recommendations sidebar and center the player/content, while preserving live chat on streams/replays and engagement panels. Adds topbar theme and home grid switchers.
 // @author       Codex
 // @match        https://www.youtube.com/*
@@ -19,7 +19,7 @@
   const Constants = {
     // ID 常量
     STYLE_ID: 'tm-youtube-layout-plus-style',
-    STYLE_VERSION: '0.18.0',
+    STYLE_VERSION: '0.18.1',
     THEME_SWITCHER_ID: 'tm-youtube-layout-plus-theme-switcher',
     HOME_GRID_SWITCHER_ID: 'tm-youtube-layout-plus-home-grid-switcher',
     THEME_STATUS_ID: 'tm-youtube-layout-plus-theme-status',
@@ -3502,6 +3502,13 @@
       // 值相同时不会触发重算，先拨到相反的值
       if (masthead.dark === mastheadDark) masthead.dark = !mastheadDark;
       masthead.dark = mastheadDark;
+
+      // 深色播放页的顶栏底色是透明的，YouTube 随滚动把不透明度写进行内样式；浅色下它不再更新这个值，
+      // 留着的话顶栏会一直透明。先清掉，再按当前滚动位置通知一次，由 YouTube 决定要不要重新写
+      masthead.querySelector('#background')?.style.removeProperty('opacity');
+      document.dispatchEvent(new CustomEvent('yt-watch-masthead-scroll', {
+        detail: masthead.watchPageScrollTop || 0,
+      }));
     },
 
     /**
